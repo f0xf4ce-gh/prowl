@@ -18,6 +18,7 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 **Later**
 - Post proven bugs as GitHub comments, only when you ask
 - Review changes before you open a pull request
+- Run on Windows
 
 **Not planned**
 - Style comments, scores or pull request summaries
