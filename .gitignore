@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Packages the trial installs
+/trial/packages/
+
+.DS_Store
+.env*
+
+# Private working notes
+CLAUDE.md
+SPEC.md
+STATE.md
+.claude/

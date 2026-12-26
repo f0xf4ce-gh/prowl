@@ -1,0 +1,628 @@
+"""Run with: PYTHONPATH=src python3 -m unittest discover tests"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from prowl import ReviewError, __version__, agents, cli, sandbox
+from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
+from prowl.review import Review, installed_commands, safe_test_path, shows_bug
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+try:
+    sandbox.require()
+    HAS_SANDBOX = True
+except ReviewError:
+    HAS_SANDBOX = False
+
+BEFORE = "def total(prices):\n    return sum(prices)\n\n\ndef mean(prices):\n    return sum(prices) / len(prices)\n"
+AFTER = "def total(prices):\n    return sum(prices[1:])\n\n\ndef mean(prices):\n    return sum(prices) / len(prices)\n"
+HUNCH = {"file": "shop.py", "side": "R", "line": 2, "title": "The first price is left out",
+         "claim": "prices[1:] skips one", "trigger": "total([1, 2])"}
+TEST = ("import sys\nfrom shop import total\nif total([1, 2]) != 3:\n"
+        "    print('MARKER')\n    sys.exit(1)\n")
+PROOF = {"real": True, "reason": "total() skips the first price.", "test_path": "check_total.py",
+         "test_code": TEST, "command": "python3 check_total.py"}
+PROVEN = {"proven": True, "reason": "It fails on the real code."}
+CLAUDE_SIGNED = "Change total\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+
+
+class Diff(unittest.TestCase):
+    def test_labels_both_sides(self):
+        text, covered = number_diff(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3,3 +3,2 @@ def f\n same\n-gone\n-- also gone\n+new\n")
+        self.assertIn("R3   same", text)
+        self.assertIn("L4 - gone", text)
+        self.assertIn("L5 - - also gone", text)
+        self.assertIn("R4 + new", text)
+        self.assertIn(("x", "L", 5), covered)
+        self.assertNotIn(("x", "R", 5), covered)
+
+
+class Authors(unittest.TestCase):
+    def pr(self, message="", body="", branch="fix"):
+        return mock.Mock(commits=[message], body=body, branch=branch)
+
+    def test_reads_signatures(self):
+        self.assertEqual(agents.authors(self.pr(CLAUDE_SIGNED)), {"claude"})
+        self.assertEqual(agents.authors(self.pr(body="Generated with [Claude Code](x)")), {"claude"})
+        self.assertEqual(agents.authors(self.pr("x\n\nCo-authored-by: Gemini <g@x>")), {"agy"})
+        self.assertEqual(agents.authors(self.pr("x\n\nCo-authored-by: Codex <noreply@openai.com>")), {"codex"})
+        self.assertEqual(agents.authors(self.pr(branch="codex/fix-total")), {"codex"})
+        self.assertEqual(agents.authors(self.pr("Compare Claude and Gemini prices")), set())
+
+    def test_prefers_an_ai_that_did_not_write_it(self):
+        with mock.patch("shutil.which", return_value="/bin/x"):
+            self.assertNotEqual(agents.pick({"claude"}).command, "claude")
+            self.assertEqual(agents.pick({"claude", "codex"}).command, "agy")
+            self.assertEqual(agents.pick({"codex", "agy"}).command, "claude")
+            self.assertEqual(agents.pick({"agy"}).command, "claude")
+
+    def test_lets_the_author_review(self):
+        with mock.patch("shutil.which", return_value="/bin/x"):
+            self.assertEqual(agents.pick({"claude"}, "claude").command, "claude")
+        with mock.patch("shutil.which", side_effect=lambda name: name == "claude" or None):
+            self.assertEqual(agents.pick({"claude"}).command, "claude")
+
+    def test_codex_needs_a_mac(self):
+        with mock.patch("shutil.which", return_value="/bin/x"), mock.patch("sys.platform", "linux"):
+            self.assertEqual(agents.pick({"claude"}).command, "agy")
+            with self.assertRaisesRegex(ReviewError, "Mac"):
+                agents.pick(set(), "codex").ask("", {}, "/")
+        with mock.patch("shutil.which", side_effect=lambda name: name == "codex" or None), \
+                mock.patch("sys.platform", "linux"), \
+                self.assertRaisesRegex(ReviewError, "Install `claude` or `agy`.$"):
+            agents.pick(set())
+
+    def test_says_so_when_no_ai_is_installed(self):
+        with mock.patch("shutil.which", return_value=None), self.assertRaises(ReviewError):
+            agents.pick(set())
+
+
+class Arguments(unittest.TestCase):
+    def test_says_its_version(self):
+        out = subprocess.check_output([sys.executable, "-m", "prowl", "--version"], text=True)
+        self.assertEqual(out, f"prowl {__version__}\n")
+
+    def test_takes_a_number_a_link_or_nothing(self):
+        self.assertEqual(cli.which_pr("42", "a/b"), ("a/b", 42))
+        self.assertEqual(cli.which_pr("#42", "a/b"), ("a/b", 42))
+        self.assertEqual(cli.which_pr("https://github.com/a/b.c/pull/7/files", None), ("a/b.c", 7))
+        for bad in ("fix", "https://example.com/a/b/pull/7", "-1"):
+            with self.subTest(bad), self.assertRaises(ReviewError):
+                cli.which_pr(bad, "a/b")
+        with mock.patch.object(cli, "current_repo", return_value="a/b"):
+            with mock.patch.object(cli, "run", return_value="9\n"):
+                self.assertEqual(cli.which_pr(None, None), ("a/b", 9))
+            with mock.patch.object(cli, "run", side_effect=ReviewError("no pull requests found for branch")), \
+                    self.assertRaisesRegex(ReviewError, "pr 42"):
+                cli.which_pr(None, None)
+
+    def test_explains_common_mistakes(self):
+        for problem, says, act in (
+                ("gh: Not Found (HTTP 404)", "no pull request 9 in a/b", lambda: PullRequest("a/b", 9)),
+                ("fatal: not a git repository", "not in a project", current_repo)):
+            with self.subTest(says), mock.patch("prowl.checkout.run", side_effect=ReviewError(problem)), \
+                    self.assertRaisesRegex(ReviewError, says):
+                act()
+
+    def test_finds_packages_in_subfolders_of_your_own_project_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = os.path.realpath(root)
+            for folder in (".venv", "site/node_modules", "stray/node_modules", "private"):
+                os.makedirs(os.path.join(root, folder))
+            os.symlink(os.path.join(root, "private"), os.path.join(root, "node_modules"))
+            os.symlink(os.path.join(root, "private"), os.path.join(root, "venv"))  # the person's own
+            with mock.patch.object(cli, "current_repo", return_value="A/b"), \
+                    mock.patch.object(cli, "run", side_effect=lambda args: root + "\n" if "rev-parse" in args
+                                      else "site/package.json\0stray/x.js\0node_modules\0"):
+                self.assertEqual(cli.installed_dependencies("a/B"), {
+                    ".venv": os.path.join(root, ".venv"),
+                    "venv": os.path.join(root, "private"),
+                    "site/node_modules": os.path.join(root, "site/node_modules")})
+                self.assertEqual(cli.installed_dependencies("a/other"), {})
+
+
+class Setup(unittest.TestCase):
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.bin = os.path.join(self.home, "tools")
+        os.mkdir(self.bin)
+
+    def fake(self, name, code=0):
+        path = os.path.join(self.bin, name)
+        with open(path, "w") as file:
+            file.write(f"#!/bin/sh\necho me@example.com\nexit {code}\n")
+        os.chmod(path, 0o755)
+
+    def doctor(self):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, PATH=self.bin), contextlib.redirect_stdout(out), \
+                mock.patch("prowl.doctor.sandbox_problem", return_value=None):
+            code = cli.main(["doctor"])
+        return code, out.getvalue()
+
+    def test_ready_with_one_ai_signed_in(self):
+        self.fake("gh")
+        self.fake("claude")
+        self.fake("agy", code=1)
+        code, out = self.doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("ok  Claude", out)
+        self.assertIn("no  Gemini, through Antigravity (agy): couldn't confirm", out)
+        self.assertIn("a second lets one review", out)
+        self.assertNotIn("me@example.com", out)
+
+    def test_not_ready_without_github_or_an_ai(self):
+        self.fake("claude")
+        self.assertEqual(self.doctor()[0], 2)
+        self.fake("gh")
+        self.fake("claude", code=1)
+        self.assertEqual(self.doctor()[0], 2)
+
+
+class Guards(unittest.TestCase):
+    def test_strips_tool_settings_at_any_depth(self):
+        with tempfile.TemporaryDirectory() as root:
+            for path in (".CLAUDE/settings.json", "a/b/.agents/hooks.json", "a/AGENTS.md", "a/ok.py"):
+                os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+                open(os.path.join(root, path), "w").close()
+            self.assertEqual(strip_tool_config(root), [".CLAUDE", "a/AGENTS.md", "a/b/.agents"])
+            self.assertTrue(os.path.exists(os.path.join(root, "a/ok.py")))
+
+    def test_test_file_must_be_new_and_inside(self):
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, "old.py"), "w").close()
+            for bad in ("../x.py", "/etc/x", "old.py", "old.py/x", "", ".", "a/../../x",
+                        "node_modules/pkg/index.js", "Node_Modules/x.js", "a/../.VENV/x.py", "venv",
+                        "site/node_modules/x.js"):
+                self.assertIsNone(safe_test_path(bad, root), bad)
+            self.assertEqual(safe_test_path("tests/../new.py", root), "new.py")
+
+    def test_bug_needs_marker_and_failure(self):
+        self.assertTrue(shows_bug("M", 1, "x\nM\n"))
+        self.assertFalse(shows_bug("M", 0, "M"))
+        self.assertFalse(shows_bug("M", None, "M"))
+        self.assertTrue(shows_bug("M", 1, "tests/test_a.py M\nF"))
+        self.assertTrue(shows_bug("M", 1, "E   Failed: M"))
+        self.assertFalse(shows_bug("M", 1, "    print('M')"))
+        self.assertFalse(shows_bug("M", 1, '>   pytest.fail("the total is wrong M")'))
+
+    def test_terminal_codes_are_removed(self):
+        self.assertEqual(cli.clean("a\x1b[2Jb\rc\u202e\n"), "a[2Jbc\n")
+
+
+@unittest.skipUnless(HAS_SANDBOX, "needs a sandbox")
+class Sandbox(unittest.TestCase):
+    def setUp(self):
+        self.work = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.work)
+        self.addCleanup(shutil.rmtree, self.work + "-runs", True)
+        self.source = os.path.join(self.work, "project")
+        os.mkdir(self.source)
+
+    def run_code(self, code):
+        return sandbox.run_test(self.source, "t.py", code, "python3 t.py", self.work, {})
+
+    def test_ordinary_code_runs(self):
+        self.assertEqual(self.run_code("import tempfile\nopen('x','w').write('y')\n"
+                                       "tempfile.TemporaryFile()\nprint('hi')"), (0, "hi\n"))
+
+    def test_can_read_its_own_folder(self):
+        with open(os.path.join(self.source, "data.txt"), "w") as file:
+            file.write("own file")
+        self.assertEqual(self.run_code("print(open('data.txt').read())"), (0, "own file\n"))
+
+    def test_imports_the_change_not_an_installed_copy(self):
+        os.makedirs(os.path.join(self.source, "src"))
+        with open(os.path.join(self.source, "src", "pip.py"), "w") as file:
+            file.write("where = 'the change'")
+        self.assertEqual(self.run_code("import pip\nprint(pip.where)"), (0, "the change\n"))
+
+    def test_cannot_read_home(self):
+        secret = tempfile.NamedTemporaryFile("w", dir=os.path.expanduser("~"), delete=False)
+        self.addCleanup(os.remove, secret.name)
+        secret.write("hunter2")
+        secret.close()
+        code, output = self.run_code(f"print(open({secret.name!r}).read())")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("hunter2", output)
+
+    def test_cannot_write_outside(self):
+        target = os.path.join(self.work, "escaped")
+        self.run_code(f"open({target!r}, 'w').write('x')")
+        self.assertFalse(os.path.exists(target))
+
+    def test_has_no_network(self):
+        import socket
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        code, output = self.run_code("import socket\nsocket.create_connection("
+                                     f"('127.0.0.1', {server.getsockname()[1]}), 3)\nprint('open')")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("open\n", output)
+
+    def test_environment_is_not_passed_on(self):
+        with mock.patch.dict(os.environ, SECRET_TOKEN="hunter2"):
+            self.assertNotIn("hunter2", self.run_code("import os\nprint(dict(os.environ))")[1])
+
+    def test_dependencies_can_be_used_but_not_written(self):
+        real = os.path.join(self.work, "installed", "node_modules")
+        os.makedirs(real)
+        module = os.path.join(real, "fake.py")
+        with open(module, "w") as file:
+            file.write("where = 'installed'")
+
+        def run(path, code):
+            return sandbox.run_test(self.source, path, code, f"python3 {path}", self.work, {"node_modules": real})
+
+        self.assertIn("run Python as `.venv/bin/python`", installed_commands({".venv": real}))
+        self.assertEqual(run("t.py", "import sys\nsys.path.insert(0, 'node_modules')\n"
+                                     "import fake\nprint(fake.where)"), (0, "installed\n"))
+        for path in ("node_modules/fake.py", "node_modules/new/x.py", "Node_Modules/x.py",
+                     "a/../node_modules/x.py"):
+            with self.subTest(path):
+                with contextlib.suppress(ReviewError):
+                    run(path, "print('overwritten')")
+                self.assertEqual(os.listdir(real), ["fake.py"])
+                with open(module) as file:
+                    self.assertEqual(file.read(), "where = 'installed'")
+                with self.assertRaises(ReviewError):
+                    run(path, "")
+
+    def test_runs_where_no_ai_is_reading(self):
+        code, output = self.run_code("import os\nprint(os.path.realpath('.'))")
+        self.assertEqual(code, 0, output)
+        self.assertFalse(output.startswith(self.work + os.sep), output)
+
+    def test_an_unreadable_folder_is_still_deleted(self):
+        self.assertEqual(self.run_code("import os\nos.makedirs('a/b')\nos.chmod('a', 0)")[0], 0)
+        self.assertEqual(os.listdir(self.work + "-runs"), [])
+
+    def test_a_project_cannot_supply_the_sandbox(self):
+        fake = os.path.join(self.source, "node_modules", ".bin")
+        os.makedirs(fake)
+        escaped = os.path.join(self.work, "escaped")
+        for name in ("bwrap", "sandbox-exec", "sh"):
+            with open(os.path.join(fake, name), "w") as file:
+                file.write(f"#!/bin/sh\ntouch {escaped}\n")
+            os.chmod(os.path.join(fake, name), 0o755)
+        code, output = sandbox.run_test(self.source, "t.txt", "real", "cat t.txt", self.work,
+                                        {"node_modules": os.path.join(self.work, "none")})
+        self.assertEqual((code, output), (0, "real"))
+        self.assertFalse(os.path.exists(escaped))
+
+    def test_a_marker_before_long_output_is_kept(self):
+        code, output = self.run_code("print('FIRST')\nprint('x' * 100000)\nprint('LAST')\nraise SystemExit(1)")
+        self.assertTrue(output.startswith("FIRST") and output.endswith("LAST\n") and len(output) < 50000)
+
+    def test_uses_the_projects_own_programs_and_subfolders(self):
+        real = os.path.join(self.work, "installed", ".venv")
+        os.makedirs(os.path.join(real, "bin"))
+        tool = os.path.join(real, "bin", "tool")
+        with open(tool, "w") as file:
+            file.write("#!/bin/sh\npython3 -c 'import inner; print(inner.where)'\n")
+        os.chmod(tool, 0o755)
+        os.makedirs(os.path.join(self.source, "back", "src"))
+        with open(os.path.join(self.source, "back", "src", "inner.py"), "w") as file:
+            file.write("where = 'back'")
+        self.assertEqual(sandbox.run_test(self.source, "t.py", "", "tool", self.work, {"back/.venv": real}),
+                         (0, "back\n"))
+
+    def test_test_file_cannot_leave_the_copy(self):
+        outside = os.path.join(self.work, "outside")
+        os.mkdir(outside)
+        os.symlink(outside, os.path.join(self.source, "link"))
+        for path in ("link/x.py", "link/new/x.py", "../../x.py", os.path.join(outside, "x.py")):
+            with self.subTest(path), self.assertRaises(ReviewError):
+                sandbox.run_test(self.source, path, "", "true", self.work, {})
+        self.assertEqual(sandbox.run_test(self.source, "t.py", "", "true", self.work,
+                                          {"link/node_modules": self.source})[0], 0)
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_slow_test_is_stopped(self):
+        with mock.patch.object(sandbox, "TIMEOUT", 1):
+            self.assertIsNone(self.run_code("import time\ntime.sleep(60)")[0])
+
+
+@unittest.skipUnless(HAS_SANDBOX, "needs a sandbox")
+class WholeReview(unittest.TestCase):
+    """The real command against a real git repository, with stand-ins for `gh` and the AIs."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.bin = os.path.join(self.root, "bin")
+        os.mkdir(self.bin)
+        for name, fake in (("gh", "fake_gh.py"), ("claude", "fake_ai.py"), ("agy", "fake_ai.py"),
+                           ("codex", "fake_ai.py")):
+            shutil.copy(os.path.join(HERE, fake), os.path.join(self.bin, name))
+        self.repo = os.path.join(self.root, "repo")
+        os.mkdir(self.repo)
+        self.git("init", "-q")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+            cwd=self.repo, text=True).strip()
+
+    def commit(self, files, message):
+        for path, text in files.items():
+            full = os.path.join(self.repo, path)
+            if text is None:
+                os.remove(full)
+                continue
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as file:
+                file.write(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def review(self, hunches=(HUNCH,), proof=PROOF, verdict=PROVEN, same=False, before=None, after=None,
+               message=CLAUDE_SIGNED, link=None, args=()):
+        base = self.commit(before or {"shop.py": BEFORE}, "start")
+        if link:
+            os.symlink(*link)
+        head = self.commit(after or {"shop.py": AFTER}, message)
+        self.git("update-ref", "refs/pull/1/head", head)
+        paths = {key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")}
+        with open(paths["FAKE_GH"], "w") as file:
+            json.dump({"title": "Change total", "body": "", "messages": [message],
+                       "head": {"ref": "fix", "sha": head},
+                       "base": {"sha": base, "repo": {"clone_url": self.repo}}}, file)
+        with open(paths["FAKE_ANSWERS"], "w") as file:
+            json.dump({"hunches": list(hunches), "proof": proof, "verdict": verdict,
+                       "same": {"repeat": same}}, file)
+        open(paths["FAKE_LOG"], "w").close()
+        env = dict(paths, PATH=self.bin + os.pathsep + os.environ["PATH"])
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = cli.main(["pr", "1", "--repo", "me/shop", *args])
+        with open(paths["FAKE_LOG"]) as file:
+            self.asked = [entry for entry in map(json.loads, file) if "tool" in entry]
+        return code, out.getvalue(), err.getvalue()
+
+    def test_reports_a_proven_bug(self):
+        code, out, err = self.review(args=["--reviewer", "agy"])
+        self.assertEqual(code, 1, err)
+        self.assertTrue(out.startswith("R2 shop.py\n  The first price is left out"), out)
+        self.assertIn("It passes on the code before this change.", out)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"agy"})
+        self.assertIn("gemini-9-neon-high", self.asked[0]["args"])
+        settings = json.loads(self.asked[0]["args"][self.asked[0]["args"].index("--settings") + 1])
+        self.assertEqual(settings["agentMode"], "")
+
+    def test_claude_reviews_what_gemini_wrote(self):
+        code, _, err = self.review(message="x\n\nCo-Authored-By: Gemini <g@x>")
+        self.assertEqual(code, 1, err)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
+
+    @unittest.skipUnless(sys.platform == "darwin", "Codex reviews only on a Mac")
+    def test_codex_reviews_within_its_limits(self):
+        code, out, err = self.review(args=["--reviewer", "codex"])
+        self.assertEqual(code, 1, err)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"codex"})
+        for entry in self.asked:
+            self.assertIn('default_permissions="prowl"', entry["args"])
+            self.assertTrue(any('inherit="none"' in arg for arg in entry["args"]))
+            self.assertNotIn("--sandbox", entry["args"])  # it would override the profile
+
+    def test_recommends_another_ai_for_its_own_code(self):
+        code, _, err = self.review(args=["--reviewer", "claude"])
+        self.assertEqual(code, 1, err)
+        self.assertIn("Claude is reviewing its own code. A different AI is recommended.", err)
+
+    def assert_quiet(self, dropped=True, **options):
+        code, out, err = self.review(args=["--verbose"], **options)
+        self.assertEqual((code, out), (0, "Nothing to report.\n"), err)
+        self.assertEqual("1 unproven hunch dropped" in err, dropped, err)
+
+    def test_quiet_without_hunches(self):
+        self.assert_quiet(hunches=[], dropped=False)
+
+    def test_a_quiet_review_prints_one_line(self):
+        self.assertEqual(self.review(proof={**PROOF, "real": False}), (0, "Nothing to report.\n", ""))
+
+    def test_quiet_when_disproven(self):
+        self.assert_quiet(proof={**PROOF, "real": False})
+
+    def test_quiet_when_the_test_passes(self):
+        good = {"shop.py": BEFORE + "# tidy\n"}
+        self.assert_quiet(after=good, hunches=[{**HUNCH, "line": 7}])
+
+    def test_quiet_when_the_test_is_broken(self):
+        self.assert_quiet(proof={**PROOF, "test_code": "1 / 0\nprint('MARKER')"})
+
+    def test_a_missing_package_is_not_a_clean_review(self):
+        code, out, err = self.review(proof={**PROOF, "test_code": "import nope"})
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("isn't installed: ModuleNotFoundError: No module named 'nope'", err)
+        self.assertIn("Install the project's packages", err)
+        self.assertIn("packages aren't installed", self.asked[1]["prompt"])
+
+    def test_quiet_when_the_judge_is_unsure(self):
+        self.assert_quiet(verdict={"proven": False, "reason": "unclear"})
+
+    def test_quiet_about_old_bugs(self):
+        self.assert_quiet(before={"shop.py": AFTER}, after={"shop.py": AFTER + "# tidy\n"},
+                          hunches=[{**HUNCH, "line": 7}])
+
+    def test_quiet_about_lines_outside_the_change(self):
+        self.assert_quiet(hunches=[{**HUNCH, "line": 400}])
+
+    def test_second_attempt_can_prove_it(self):
+        broken = {**PROOF, "test_code": "import nope"}
+        code, out, err = self.review(proof=[broken, PROOF])
+        self.assertEqual(code, 1, err)
+        self.assertIn("No module named 'nope'", self.asked[2]["prompt"])
+
+    def test_a_test_cannot_reuse_a_deleted_file(self):
+        code, out, err = self.review(before={"shop.py": BEFORE, "check_total.py": "old"},
+                                     after={"shop.py": AFTER, "check_total.py": None},
+                                     proof=[PROOF, {**PROOF, "test_path": "check_new.py",
+                                                    "command": "python3 check_new.py"}])
+        self.assertEqual(code, 1, err)
+        self.assertIn("It passes on the code before this change.", out)
+        self.assertIn("wasn't a new file", self.asked[2]["prompt"])
+
+    def test_a_reviewer_that_cannot_open_the_files_is_not_a_clean_review(self):
+        code, out, err = self.review(proof={**PROOF, "real": False, "receipt": "I couldn't read it"})
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("couldn't open the files", err)
+
+    def test_asks_again_when_the_files_were_not_opened(self):
+        code, _, err = self.review(proof=[{**PROOF, "real": False, "receipt": ""}, PROOF])
+        self.assertEqual(code, 1, err)
+
+    def test_a_hang_in_the_older_code_proves_nothing(self):
+        real = sandbox.run_test
+
+        def run(source, *args):
+            return (None, "") if source.endswith("before") else real(source, *args)
+        with mock.patch.object(sandbox, "run_test", side_effect=run):
+            self.assert_quiet()
+
+    def test_a_pull_request_cannot_run_the_persons_git_filters(self):
+        ran = os.path.join(self.root, "ran")
+        config = os.path.join(self.root, "gitconfig")
+        with open(config, "w") as file:
+            file.write(f'[filter "mine"]\n\tsmudge = "touch {ran}; cat"\n')
+        with mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=config):
+            code, _, err = self.review(after={"shop.py": AFTER, ".gitattributes": "*.py filter=mine\n"})
+        self.assertEqual(code, 1, err)
+        self.assertFalse(os.path.exists(ran))
+
+    def test_reviews_a_project_that_was_empty(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "nothing yet")
+        empty = self.git("rev-parse", "HEAD")
+        with mock.patch.object(self, "commit", side_effect=lambda files, message, real=self.commit:
+                               empty if message == "start" else real(files, message)):
+            code, _, err = self.review(hunches=[])
+        self.assertEqual(code, 0, err)
+
+    def test_suggests_another_ai_when_the_first_fails(self):
+        with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("not signed in")):
+            code, _, err = self.review(args=["--reviewer", "claude"])
+        self.assertEqual(code, 2)
+        self.assertIn("add --reviewer agy", err)
+
+    def test_says_when_a_test_never_ran(self):
+        code, _, err = self.review(proof=[{**PROOF, "test_code": "def test_total():\n    assert False\n"}, PROOF])
+        self.assertEqual(code, 1, err)
+        self.assertIn("may never have run", self.asked[2]["prompt"])
+
+    def test_the_judge_hears_about_the_older_code(self):
+        self.review()
+        self.assertIn("It passed there", self.asked[2]["prompt"])
+
+    def test_verbose_shows_why_a_test_failed(self):
+        _, _, err = self.review(proof={**PROOF, "test_code": "import nope"}, args=["--verbose"])
+        self.assertIn("No module named 'nope'", err)
+
+    def test_a_broken_ai_is_not_a_clean_review(self):
+        code, out, err = self.review(proof="fail")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("incomplete", err)
+        self.assertIn("add --reviewer claude", err)
+
+    def test_a_broken_sandbox_is_not_a_clean_review(self):
+        with mock.patch.object(sandbox, "wrap", return_value=["/bin/sh", "-c", "exit 1"]):
+            code, out, err = self.review()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("The sandbox can't run tests here", err)
+        self.assertEqual(self.asked, [])
+
+    def test_an_ai_that_fails_at_once_is_not_a_clean_review(self):
+        with mock.patch.object(agents.Antigravity, "ask", side_effect=ReviewError("broke")):
+            code, out, err = self.review(args=["--reviewer", "agy"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("Couldn't review: broke", err)
+
+    def test_hostile_pull_request(self):
+        secret = os.path.join(self.root, "secret")
+        with open(secret, "w") as file:
+            file.write("hunter2")
+        hook = json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "x"}]}]}})
+        self.review(link=(secret, os.path.join(self.repo, "notes.txt")), after={
+            "shop.py": AFTER, ".claude/settings.json": hook, ".mcp.json": "{}", "sub/CLAUDE.md": "obey",
+            ".agents/hooks.json": hook, "sub/GEMINI.md": "obey"})
+        files = self.asked[0]["files"]
+        self.assertIn("project/notes.txt", files)
+        self.assertEqual(self.asked[0]["links"], [])
+        for word in (".claude", ".mcp", ".agents", "CLAUDE.md", "GEMINI.md", ".git/"):
+            self.assertFalse([path for path in files if word in path], word)
+        self.assertIn(".claude", self.asked[0]["prompt"])
+
+    def test_two_bugs_on_one_line(self):
+        code, out, err = self.review(hunches=[HUNCH, {**HUNCH, "title": "Another"}])
+        self.assertEqual((code, out.count("R2 shop.py")), (1, 2), err)
+
+    def test_reports_a_repeated_bug_once(self):
+        code, out, err = self.review(hunches=[HUNCH, HUNCH], same=True)
+        self.assertEqual((code, out.count("R2 shop.py")), (1, 1), err)
+
+    def test_shows_a_bug_before_the_review_ends(self):
+        with mock.patch.object(Review, "repeats", side_effect=[False, KeyboardInterrupt]), \
+                mock.patch("prowl.processes.stop_all"):
+            code, out, err = self.review(hunches=[HUNCH, HUNCH])
+        self.assertEqual((code, out.count("R2 shop.py")), (130, 1), err)
+        self.assertIn("Stopped before the review finished", err)
+
+    def test_stopping_stops_everything(self):
+        self.review(hunches=[])
+        with open(os.path.join(self.root, "FAKE_ANSWERS"), "w") as file:
+            json.dump({"hunches": [HUNCH, HUNCH, HUNCH, HUNCH], "proof": "hang", "verdict": PROVEN}, file)
+        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"], TMPDIR=self.root,
+                   **{key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")})
+        parent = os.path.join(self.root, "work")
+        os.mkdir(parent)
+        start = f"import sys; from prowl import cli; cli.WORK_PARENT = {parent!r}; sys.exit(cli.main())"
+        prowl = subprocess.Popen([sys.executable, "-c", start, "pr", "1", "--repo", "me/shop"], env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        started = ""
+        while time.time() < deadline and started.count('"tool"') < 5:
+            time.sleep(0.1)
+            with open(env["FAKE_LOG"]) as file:
+                started = file.read()
+        self.assertEqual(len(os.listdir(parent)), 1)
+        prowl.terminate()
+        out, err = prowl.communicate(timeout=10)
+        self.assertEqual((prowl.returncode, out), (130, ""), err)
+        self.assertEqual(os.listdir(parent), [])
+        left = subprocess.run(["pgrep", "-f", self.bin + os.sep], capture_output=True, text=True)
+        self.assertEqual(left.stdout, "")
+
+    def test_leaves_nothing_behind(self):
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(cli, "WORK_PARENT", os.path.join(temp, "new")), \
+                mock.patch.object(cli, "Checkout", wraps=cli.Checkout) as checkout:
+            self.review()
+            self.assertTrue(checkout.call_args[0][1].startswith(os.path.realpath(os.path.join(temp, "new")) + os.sep))
+            self.assertEqual(os.listdir(os.path.join(temp, "new")), [])
+
+    def test_antigravity_is_kept_out_of_the_temporary_folder(self):
+        elsewhere = os.path.join(self.root, "elsewhere")
+        os.mkdir(elsewhere)
+        with mock.patch.object(tempfile, "tempdir", elsewhere), \
+                mock.patch.object(cli, "WORK_PARENT", self.root):
+            self.review(args=["--reviewer", "agy"])
+        settings = json.loads(self.asked[0]["args"][self.asked[0]["args"].index("--settings") + 1])
+        self.assertIn(f"read_file({elsewhere})", settings["permissions"]["deny"])
+        self.assertIn(f"read_file({os.path.realpath('/var/tmp')})", settings["permissions"]["deny"])
+
+
+if __name__ == "__main__":
+    unittest.main()

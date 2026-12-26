@@ -1,0 +1,208 @@
+import argparse
+import contextlib
+import os
+import re
+import shutil
+import signal
+import sys
+import tempfile
+
+from . import NAME, ReviewError, __version__, agents, sandbox
+from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, number_diff, run
+from .doctor import doctor
+from .review import Review
+
+NOTHING, FOUND, FAILED = 0, 1, 2
+PROJECT_FILES = ("package.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
+# Antigravity and Codex can read the shared temporary folders, so we deny those and work
+# elsewhere. Codex gives up without trying if the copy sits inside a folder it's told is denied.
+WORK_PARENT = os.path.expanduser("~/Library/Caches" if sys.platform == "darwin" else "~/.cache")
+
+
+def clean(text):
+    """Text from an AI or a pull request mustn't be able to control the terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", text)
+
+
+def indent(text, by="    "):
+    return "\n".join(by + line if line else "" for line in clean(text).strip("\n").split("\n"))
+
+
+def show(finding):
+    before = "It passes on the code before this change." if finding["passed_before"] else \
+        "It doesn't apply to the code before this change."
+    return "\n".join([
+        clean(f"{finding['side']}{finding['line']} {finding['file']}"),
+        indent(finding["title"], "  "),
+        indent(finding["reason"], "  "),
+        "",
+        clean(f"  Proof: this test fails. {before}"),
+        clean(f"  {finding['test_path']}, run with: {finding['command']}"),
+        "",
+        indent(finding["test_code"]),
+    ])
+
+
+def installed_dependencies(repo):
+    """Packages already installed in the person's own copy of this project, if we're in it.
+    Maps each folder's place in the project to the real one."""
+    try:
+        if current_repo().lower() != repo.lower():
+            return {}
+        root = run(["git", "rev-parse", "--show-toplevel"]).strip()
+        files = run(["git", "-C", root, "ls-files", "-z"]).split("\0")
+    except ReviewError:
+        return {}
+    # Packages are installed beside a project file, which can be in a subfolder.
+    folders = {os.path.dirname(f) for f in files if os.path.basename(f) in PROJECT_FILES} | {""}
+    places = [os.path.join(folder, name) for folder in folders for name in INSTALLED_DEPENDENCIES]
+    # A link the project committed could point at private files, which tests would then be allowed to read.
+    # Compare the links themselves, not names, which a Mac can spell in several ways. The person's own are fine.
+    def identity(path):
+        info = os.lstat(path)
+        return info.st_dev, info.st_ino
+
+    def steps(place):
+        parts = place.split(os.sep)
+        return [os.path.join(root, *parts[:end]) for end in range(1, len(parts) + 1)]
+    links = {identity(path) for path in (os.path.join(root, f) for f in files if f) if os.path.islink(path)}
+    return {place: os.path.realpath(os.path.join(root, place)) for place in places
+            if os.path.isdir(os.path.join(root, place)) and not links & set(map(identity, steps(place)))}
+
+
+def which_pr(text, repo):
+    """The project and number, from a number, a link, or nothing, which means the branch you're on."""
+    link = re.match(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)", text or "")
+    if link:
+        return link[1], int(link[2])
+    if text:
+        if not re.fullmatch(r"#?\d+", text):
+            raise ReviewError(f"`{text}` isn't a pull request. Use its number, like 42, or its link.")
+        return repo or current_repo(), int(text.lstrip("#"))
+    if repo:
+        raise ReviewError("--repo needs a pull request number too.")
+    try:
+        return current_repo(), int(run(["gh", "pr", "view", "--json", "number", "--jq", ".number"]))
+    except ReviewError as problem:
+        if "no pull requests found" in str(problem):
+            raise ReviewError(f"This branch has no pull request. Add its number, like `{NAME} pr 42`.")
+        raise
+
+
+@contextlib.contextmanager
+def workspace():
+    """A temporary folder where the sandbox is known to work."""
+    os.makedirs(WORK_PARENT, exist_ok=True)
+    folder = os.path.realpath(tempfile.mkdtemp(prefix=NAME + "-", dir=WORK_PARENT))
+    work = os.path.join(folder, "review")
+    os.mkdir(work)
+    try:
+        sandbox.check(work)
+        yield work
+    finally:
+        sandbox.remove(folder)
+
+
+def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: None):
+    """Copy the pull request into `work`. Returns a review to run, or None if there's nothing to read."""
+    checkout = Checkout(pr, work)
+    if checkout.hidden:
+        log("Removed AI tool settings: " + ", ".join(checkout.hidden))
+    numbered, covered = number_diff(checkout.diff)
+    if not covered:
+        return None
+    job = Review(reviewer, checkout, covered, pr.title, dependencies, log, report, status)
+    with open(os.path.join(work, "changes.txt"), "w", encoding="utf-8") as file:
+        file.write(f"Receipt: {job.receipt}\n\n{numbered}")
+    return job
+
+
+def review(args):
+    def log(message):
+        if args.verbose:
+            print(clean(message), file=sys.stderr, flush=True)
+
+    def status(text):
+        """One line that replaces itself, so that a quiet review doesn't look stuck."""
+        if sys.stderr.isatty() and not args.verbose:
+            print("\r\x1b[K" + text, end="", file=sys.stderr, flush=True)
+
+    def report(finding):
+        status("")
+        print(show(finding) + "\n", flush=True)
+
+    sandbox.require()
+    repo, number = which_pr(args.number, args.repo)
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ReviewError("--repo needs the form owner/name.")
+    pr = PullRequest(repo, number)
+    wrote = {args.wrote} - {"person"} if args.wrote else agents.authors(pr)
+    reviewer = agents.pick(wrote, args.reviewer)
+    if reviewer.command in wrote:
+        print(f"{reviewer.label} is reviewing its own code. A different AI is recommended.",
+              file=sys.stderr)
+    log(f"Reviewer: {reviewer.label}")
+
+    try:
+        with workspace() as work:
+            status("Fetching the change")
+            job = prepare(pr, reviewer, work, installed_dependencies(repo), log, report, status)
+            try:
+                findings = job.run() if job else []
+            except ReviewError as problem:
+                other = agents.other_than(reviewer.command)
+                hint = f"\nTo try another AI, add --reviewer {other}." if other else ""
+                raise ReviewError(f"{problem}{hint}")
+    finally:
+        status("")
+    if not job:
+        print("Nothing to report.")
+        return NOTHING
+
+    if job.dropped:
+        log(f"{job.dropped} unproven hunch{'es' if job.dropped > 1 else ''} dropped.")
+    if job.unchecked:
+        print("This review is incomplete. I couldn't check:", file=sys.stderr)
+        for item in job.unchecked:
+            print(clean(f"  {item}"), file=sys.stderr)
+        if any("isn't installed" in item for item in job.unchecked):
+            print("Install the project's packages in your copy of it, then run this from there.",
+                  file=sys.stderr)
+        other = agents.other_than(reviewer.command)
+        if other:
+            print(f"To try another AI, add --reviewer {other}.", file=sys.stderr)
+        return FAILED
+    if not findings:
+        print("Nothing to report.")
+    return FOUND if findings else NOTHING
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog=NAME, description="Review a pull request. Quiet unless a bug is proven.",
+        epilog=f"Try `{NAME} pr 42`, or `{NAME} pr` on a branch that has a pull request.")
+    parser.add_argument("--version", action="version", version=f"{NAME} {__version__}")
+    commands = parser.add_subparsers(dest="what", required=True, metavar="command")
+    pr = commands.add_parser("pr", help="review a pull request")
+    pr.add_argument("number", nargs="?", help="its number or link; default: the branch you're on")
+    pr.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
+    pr.add_argument("--reviewer", choices=list(agents.TOOLS), help="which AI reviews")
+    pr.add_argument("--wrote", choices=list(agents.TOOLS) + ["person"], help="who wrote the change")
+    pr.add_argument("-v", "--verbose", action="store_true", help="show each hunch and why it was dropped")
+    commands.add_parser("doctor", help="check that everything is set up")
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        parser.print_help()
+        return FAILED
+    try:
+        args = parser.parse_args(argv)
+        if args.what == "doctor":
+            return NOTHING if doctor(WORK_PARENT) else FAILED
+        return review(args)
+    except ReviewError as problem:
+        print(clean(f"Couldn't review: {problem}"), file=sys.stderr)
+        return FAILED
+    except KeyboardInterrupt:
+        print("Stopped before the review finished. Any bug shown above is proven.", file=sys.stderr)
+        return 130

@@ -1,0 +1,50 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # These use stand-ins for the AIs, so they need no accounts or keys.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+      # Ubuntu blocks the unprivileged sandboxes that bwrap makes unless this is off.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: bwrap --unshare-all --ro-bind / / true
+      - run: python3 -m unittest discover tests
+        env:
+          PYTHONPATH: src
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # The Mac's own Python, because the sandbox can't read one installed under /Users.
+      - run: python3 -m unittest discover tests
+        env:
+          PYTHONPATH: src
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pipx install .
+      - run: cd / && prowl --version && prowl --help

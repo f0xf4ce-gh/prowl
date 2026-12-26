@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prowl-review"
+description = "A code reviewer that stays quiet until it can prove a bug"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "f0xf4ce-gh" }]
+requires-python = ">=3.9"
+keywords = ["code-review", "ai", "cli", "pull-requests", "testing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dynamic = ["version"]
+
+[project.scripts]
+prowl = "prowl.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/f0xf4ce-gh/prowl"
+Guide = "https://github.com/f0xf4ce-gh/prowl/blob/main/docs/guide.md"
+Issues = "https://github.com/f0xf4ce-gh/prowl/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "prowl.__version__" }

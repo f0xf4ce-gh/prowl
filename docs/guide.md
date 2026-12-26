@@ -1,0 +1,140 @@
+# Prowl guide
+
+Prowl is an early command-line tool that reviews one GitHub pull request at a time, from your terminal.
+
+## Set it up
+
+You need:
+- a Mac, or Linux with `bwrap` (bubblewrap) installed
+- Python 3.9 or newer (no Python packages to install)
+- [`gh`](https://cli.github.com), signed in (`gh auth login`)
+- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex` (Mac only), signed in. Two is better, so that one can review the other's code.
+
+Install it with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv tool install git+https://github.com/f0xf4ce-gh/prowl
+```
+
+Or with [pipx](https://pipx.pypa.io):
+
+```bash
+pipx install git+https://github.com/f0xf4ce-gh/prowl
+```
+
+The package is called `prowl-review`, and the command is `prowl`. Don't use `pip install prowl`, which is an unrelated science tool.
+
+Check your setup at any time. This doesn't ask an AI anything, so it uses none of your plan:
+
+```bash
+prowl doctor
+```
+
+To update or uninstall it, use the tool you installed it with:
+
+| | Update | Uninstall |
+|---|---|---|
+| uv | `uv tool upgrade prowl-review` | `uv tool uninstall prowl-review` |
+| pipx | `pipx upgrade prowl-review` | `pipx uninstall prowl-review` |
+
+## Use it
+
+Go to your own project, with its packages installed as usual, and give Prowl a pull request's number or link:
+
+```bash
+prowl pr 42
+```
+
+Without a number, it reviews the pull request of the branch you're on. It takes from under a minute to several minutes, prints each bug as soon as it's proven, and otherwise prints "Nothing to report." It never changes your branch or files, and it never posts to GitHub.
+
+| Option | What it does |
+|---|---|
+| `-v`, `--verbose` | Shows each hunch, failing test output and why hunches were dropped |
+| `--repo owner/name` | Reviews a pull request in another project (needs a pull request number too) |
+| `--wrote claude`, `agy`, `codex` or `person` | Says who wrote the change, when the pull request doesn't |
+| `--reviewer claude`, `agy` or `codex` | Chooses the reviewer |
+
+`prowl --version` prints the version.
+
+Exit codes: `0` for nothing to report, `1` for bugs found, `2` for a review that failed or is incomplete, `130` if you stop it early (any bug already printed is proven). "Nothing to report." means no bug was proven, not that there are none. An incomplete review never prints "Nothing to report."
+
+## Fix a problem
+
+Start with `prowl doctor`, which checks the sandbox, GitHub and each AI tool.
+
+| What you see | What to do |
+|---|---|
+| `command not found: prowl` | Run `uv tool update-shell` or `pipx ensurepath`, then open a new terminal |
+| "You're not in a project" | Go to your project's folder, or give the pull request's full link |
+| "This branch has no pull request" | Add a number, like `prowl pr 42` |
+| "This review is incomplete", with something that isn't installed | Install your project's packages in your own copy, then run Prowl from there |
+| An AI failed, or you've reached its limit | Try another one, like `--reviewer agy` |
+| "The sandbox can't run tests here" on Ubuntu | Ubuntu may be blocking `bwrap`. Its AppArmor settings control this |
+
+## How it works
+
+1. It copies the pull request, and the code it started from (at the merge base), into a temporary folder under `~/Library/Caches` on a Mac or `~/.cache` on Linux, with no `.git` folder. Every line in the diff gets an `L` (before) or `R` (after) label.
+2. It looks for an AI's signature in the commits, pull request description and branch name, and picks a different installed AI if there is one (preferring `claude`, then `agy`, then `codex`). An AI can review its own code, but Prowl warns that a different one is recommended.
+3. The reviewer reads the diff and both copies of the project, and lists up to eight hunches. Each hunch must point at a line in the diff. Every file-reading call must copy back a random receipt code from the diff file, so a reviewer that never opened the files cannot pass as clean.
+4. For each hunch, three at a time, a fresh session tries to disprove it first. If it still looks real, the reviewer writes a small new test file and a command that prints a random marker and fails when the bug happens. Prowl runs the test in a sandbox, giving the reviewer a second try if the test itself didn't show the bug.
+5. If the test shows the bug on the new code, Prowl runs the same test on the older code. If the bug was already there, or the test runs out of time on the older code, the hunch is dropped.
+6. A fresh session checks the test, the new output and what happened on the older code. If the test failed on the older code by its own mistake, or doesn't prove the claimed bug, it is dropped.
+7. If another bug was already proven in the same file, Prowl checks whether one fix would clearly fix both and drops repeats. Surviving bugs are printed as soon as they're proven.
+
+## Safety
+
+A pull request can be hostile, so:
+
+- The copy leaves out files that AI tools treat as settings or instructions at any depth, regardless of case: `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.agents/`, `.agent/`, `.gemini/`, `GEMINI.md`, `AGENTS.md`, `AGENTS.override.md`, `.codex/`, `.cursor/` and `.cursorrules`. `claude -p` and `agy -p` would otherwise run hooks from the project.
+- Git runs without hooks, fsmonitor, LFS smudge or your git filters, and writes symlinks inside the pull request as plain text so they can't point at private files.
+- The reviewer can only read. Claude gets only `Read`, `Grep` and `Glob`, with `--restricted`, `--safe-mode` and no MCP tools or settings. Gemini (`agy`) runs in `--sandbox` with `read_file` allowed only in the review folder and commands, writes, URLs, MCP tools and shared temporary folders denied. Codex reads by running shell commands, so on a Mac it's held to a permission profile (`permissions.prowl`): it can read system files and the copy, not `/private/tmp`, `/private/var/folders` or `/Volumes`, with no writes, no network, a clean shell environment and disabled skills and plugins.
+- Tests run in a sandbox (`sandbox-exec` on a Mac, `bwrap` on Linux) inside a separate folder beside the review copy, so an AI reading the review copy can't reach files a running test creates. Tests have no network, a clean environment with no tokens or secrets, a 1 GB file-size limit, a 3-minute timeout, and no access to your home folder apart from installed language toolchains and read-only links to your project's installed packages.
+- Terminal control codes are stripped from pull request and AI text before printing.
+- Prowl has no server of its own. Code goes only to the AI tool you chose.
+
+## Limits
+
+- Only Claude (`claude`), Gemini through Antigravity (`agy`) and Codex (`codex`) are supported so far.
+- Codex works only on a Mac (its limits haven't been checked on Linux) and still receives the person's own `AGENTS.md` from their home folder, though Prowl instructs it to ignore it.
+- Prowl starts the official AI tools with your own sign-in, and never sees your passwords or tokens. Google's terms allow this for `agy`. Anthropic's and OpenAI's pages didn't clearly say when last checked on 27 December 2026, so check the terms of your own plan.
+- Nothing gets installed. Tests that need packages work only when they're already in `node_modules`, `.venv` or `venv` in your own copy of the project, and you run Prowl from inside it. If a test needs something that's missing, Prowl says the review is incomplete.
+- Files that a project generates and git ignores aren't in the copy, so code that needs them can't be tested.
+- Tests have no network, not even a local server, so bugs that need a network can't be proven.
+- A hostile test has no CPU or memory cap and can use up the computer's power for up to three minutes before the timeout stops it.
+- Prowl does not scan or remove secrets from a pull request before sending it to the chosen AI tool.
+
+## Tests
+
+```bash
+PYTHONPATH=src python3 -m unittest discover tests
+```
+
+From a clone of the repo. The tests use stand-ins for `gh` and the AI tools, so they need no accounts or keys. GitHub Actions runs them on a Mac and on Linux (Python 3.9 and 3.14).
+
+## Trial
+
+`trial/run.py` reviews the 15 past pull requests in `trial/cases.json` (8 with a known bug and 7 without), two at a time, and prints a score. For cases that list packages, it installs them into `trial/packages/` (ignored by git) and reuses them across runs. A report counts as the known bug if its own test passes on the code that later fixed it (fetched only after the review). Compare the titles it prints with the bugs in `trial/cases.json`, because a fix can repair something else too. Any other report is printed for a person to judge.
+
+```bash
+python3 trial/run.py --reviewer claude --save results.json
+```
+
+Add `--only TEXT` to run only matching pull requests. Running a trial sends public code to the AI and uses your plan.
+
+Results on 26 December 2026:
+
+| Reviewer | Scope | Known bugs found | Clean ones kept quiet | Notes |
+|---|---|---|---|---|
+| Claude | Full run, 15 PRs | 7 of 8 | 6 of 7 | 14 seconds to about 4 minutes per PR |
+| Claude (latest code) | Stopped after 12 of 15 PRs | 5 of 7 reached | 5 of 5 | Missed Click 3126, found earlier |
+| Codex, without a paid plan | First 8 PRs only, before some fixes | 0 of 4 | 4 of 4 | |
+| Gemini (`agy`), xhigh effort | Werkzeug 1540 only | 1 of 1 | | Took 27 minutes; Prowl now uses high effort |
+
+- In the full Claude run, the first 8 pull requests were also used to adjust the prompts (3 of 4 known bugs found there). The other 7 pull requests were never used for that (4 of 4 known bugs found there).
+- On the 7 pull requests with no known bug in that run, 6 stayed quiet. The seventh, Tornado 3749, got a report whose test had broken on the older code by its own mistake. The judge is now told to reject that.
+- One of the 8 bugs, `more-itertools` 1415, was labelled clean at first. Prowl reported it, a check by hand confirmed it, and the project's users had reported it separately as issue 1416.
+- `axios` 11362 was missed in every run.
+- In the second Claude run on the latest code, Prowl missed Click 3126 (which earlier runs found), though it reported a different problem in the same change that nobody has checked. Results vary between runs.
+- Several extra reports on the buggy pull requests haven't all been checked by a person.
+- Prowl now runs Gemini (`agy`) at high effort instead of xhigh. High effort hasn't been tried on the list yet.
+- Fifteen pull requests is too few to say how often Prowl is right.
