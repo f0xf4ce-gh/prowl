@@ -1,0 +1,35 @@
+name: release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # PyPI never lets a version be used twice, so stop if the tag and the code disagree.
+      - run: test "$TAG" = "v$(PYTHONPATH=src python3 -c 'import prowl; print(prowl.__version__)')"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - run: pipx run build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+  # PyPI trusts this workflow by name, so there is no password or token to store.
+  pypi:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
