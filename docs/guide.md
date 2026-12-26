@@ -10,7 +10,13 @@ You need:
 - [`gh`](https://cli.github.com), signed in (`gh auth login`)
 - at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex` (Mac only), signed in. Two is better, so that one can review the other's code.
 
-Install it with [uv](https://docs.astral.sh/uv/):
+Install it with [Homebrew](https://brew.sh), which also brings Python, `gh` and `bwrap` if you need them:
+
+```bash
+brew install f0xf4ce-gh/tap/prowl
+```
+
+Or with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv tool install git+https://github.com/f0xf4ce-gh/prowl
@@ -34,6 +40,7 @@ To update or uninstall it, use the tool you installed it with:
 
 | | Update | Uninstall |
 |---|---|---|
+| Homebrew | `brew upgrade prowl` | `brew uninstall prowl` |
 | uv | `uv tool upgrade prowl-review` | `uv tool uninstall prowl-review` |
 | pipx | `pipx upgrade prowl-review` | `pipx uninstall prowl-review` |
 
@@ -64,7 +71,7 @@ Start with `prowl doctor`, which checks the sandbox, GitHub and each AI tool.
 
 | What you see | What to do |
 |---|---|
-| `command not found: prowl` | Run `uv tool update-shell` or `pipx ensurepath`, then open a new terminal |
+| `command not found: prowl` | If you used uv or pipx, run `uv tool update-shell` or `pipx ensurepath`, then open a new terminal |
 | "You're not in a project" | Go to your project's folder, or give the pull request's full link |
 | "This branch has no pull request" | Add a number, like `prowl pr 42` |
 | "This review is incomplete", with something that isn't installed | Install your project's packages in your own copy, then run Prowl from there |

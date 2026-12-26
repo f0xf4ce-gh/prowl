@@ -18,7 +18,13 @@ You need:
 - [`gh`](https://cli.github.com), signed in
 - at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex` (Mac only), signed in
 
-With [uv](https://docs.astral.sh/uv/):
+With [Homebrew](https://brew.sh), which also brings Python, `gh` and `bwrap` if you need them:
+
+```bash
+brew install f0xf4ce-gh/tap/prowl
+```
+
+Or with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv tool install git+https://github.com/f0xf4ce-gh/prowl
