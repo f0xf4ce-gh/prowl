@@ -77,6 +77,8 @@ class CodexLimits(unittest.TestCase):
         os.mkdir(home)
         self.write(os.path.join(work, "changes.txt"), "INSIDE\n")
         outside = self.write(os.path.join(root, "outside"), "SECRET-FILE")
+        # Its own folder is partly visible on Linux, because its sandbox starts a helper from there.
+        sign_in = self.write(os.path.join(home, "auth.json"), '{"OPENAI_API_KEY": "SECRET-SIGN-IN"}')
         pictures = [os.path.join(work, "inside.png"), os.path.join(root, "outside.png")]
         for path in pictures:
             with open(path, "wb") as file:
@@ -96,6 +98,7 @@ class CodexLimits(unittest.TestCase):
         server.commands = {
             "read": f"cat {work}/changes.txt; ls /usr/bin/env",
             "outside": f"cat {outside}; ls {root}; echo DONE",
+            "sign-in": f"cat {sign_in}; ls -lR {home}; echo DONE",
             "link": "cat link; echo DONE",
             "shared": f"cat {shared.name}; echo DONE",
             "write": "".join(f"echo x > {path}; " for path in written) + "echo x >> changes.txt; echo DONE",
