@@ -73,15 +73,16 @@ class Authors(unittest.TestCase):
         with mock.patch("shutil.which", side_effect=lambda name: name == "claude" or None):
             self.assertEqual(agents.pick({"claude"}).command, "claude")
 
-    def test_codex_needs_a_mac(self):
-        with mock.patch("shutil.which", return_value="/bin/x"), mock.patch("sys.platform", "linux"):
-            self.assertEqual(agents.pick({"claude"}).command, "agy")
-            with self.assertRaisesRegex(ReviewError, "Mac"):
-                agents.pick(set(), "codex").ask("", {}, "/")
-        with mock.patch("shutil.which", side_effect=lambda name: name == "codex" or None), \
-                mock.patch("sys.platform", "linux"), \
-                self.assertRaisesRegex(ReviewError, "Install `claude` or `agy`.$"):
-            agents.pick(set())
+    def test_codex_files_fit_the_computer(self):
+        for platform, denied in (("darwin", True), ("linux", False)):
+            with mock.patch("sys.platform", platform), \
+                    mock.patch.object(agents, "run_tool", return_value=(1, "", "")) as run, \
+                    self.assertRaises(ReviewError):
+                agents.Codex().ask("", {}, "/copy")
+            files = next(arg for arg in run.call_args[0][0] if arg.startswith("permissions.prowl.filesystem"))
+            self.assertIn('":minimal"="read"', files)
+            self.assertIn('"/copy"="read"', files)
+            self.assertEqual('"/private/tmp"="deny"' in files, denied)
 
     def test_says_so_when_no_ai_is_installed(self):
         with mock.patch("shutil.which", return_value=None), self.assertRaises(ReviewError):
@@ -410,7 +411,6 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
 
-    @unittest.skipUnless(sys.platform == "darwin", "Codex reviews only on a Mac")
     def test_codex_reviews_within_its_limits(self):
         code, out, err = self.review(args=["--reviewer", "codex"])
         self.assertEqual(code, 1, err)

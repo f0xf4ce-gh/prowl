@@ -16,7 +16,7 @@ You need:
 - a Mac, or Linux with `bwrap` (bubblewrap)
 - Python 3.9 or newer
 - [`gh`](https://cli.github.com), signed in
-- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex` (Mac only), signed in
+- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex`, signed in
 
 With [Homebrew](https://brew.sh), which also brings Python, `gh` and `bwrap` if you need them:
 

@@ -50,8 +50,8 @@ def doctor(work_parent):
     ready = [show("Sandbox for tests", sandbox_problem(work_parent)),
              show("GitHub (gh)", "not installed. Get it from https://cli.github.com" if not shutil.which("gh")
                   else tool("gh", ["gh", "auth", "status"], "gh auth login"))]
-    reviewers = [show(f"{ai.label} ({key})", "only works on a Mac for now" if key not in agents.usable()
-                      else tool(ai.command, ai.status, ai.sign_in)) for key, ai in agents.TOOLS.items()]
+    reviewers = [show(f"{ai.label} ({key})", tool(ai.command, ai.status, ai.sign_in))
+                 for key, ai in agents.TOOLS.items()]
     print()
     if not all(ready) or not any(reviewers):
         print("Not ready yet. You need the sandbox, GitHub and at least one AI.")

@@ -105,10 +105,11 @@ class Codex:
     signs = re.compile(r"co-authored-by:[^\n]*(codex|openai)|generated (with|by) \[?(openai )?codex", re.I)
     branch = "codex/"
     # Its commands run in its own sandbox, which on its own can read the whole disk. This profile
-    # leaves system files and the copy. The denied folders are ones that ":minimal" includes.
+    # leaves system files and the copy. The denied folders are ones that ":minimal" includes on a Mac.
+    # On Linux it includes no shared folders. tests/test_codex_limits.py checks both with the real Codex.
     # ponytail: a `sandbox_mode` in a company's /etc/codex settings would override it.
-    files = ('permissions.prowl.filesystem={":minimal"="read","/private/tmp"="deny",'
-             '"/private/var/folders"="deny","/Volumes"="deny",%s="read"}')
+    files = 'permissions.prowl.filesystem={":minimal"="read",%s%s="read"}'
+    mac_denied = '"/private/tmp"="deny","/private/var/folders"="deny","/Volumes"="deny",'
     limits = [
         'default_permissions="prowl"',
         "permissions.prowl.network.enabled=false",
@@ -129,8 +130,7 @@ class Codex:
            "image_generation", "memories", "plugins"]
 
     def ask(self, prompt, schema, cwd):
-        if sys.platform != "darwin":  # Its limits have only been checked with a Mac's sandbox.
-            raise ReviewError("Codex can only review on a Mac for now.")
+        files = self.files % (self.mac_denied if sys.platform == "darwin" else "", json.dumps(cwd))
         with tempfile.TemporaryDirectory() as folder:
             shape, last = os.path.join(folder, "schema.json"), os.path.join(folder, "answer.json")
             with open(shape, "w", encoding="utf-8") as file:
@@ -138,7 +138,7 @@ class Codex:
             args = [self.command, "exec", "--ignore-user-config", "--ignore-rules", "--strict-config",
                     "--ephemeral", "--skip-git-repo-check", "--color", "never",
                     "--output-schema", shape, "--output-last-message", last]
-            for limit in [self.files % json.dumps(cwd)] + self.limits:
+            for limit in [files] + self.limits:
                 args += ["-c", limit]
             for feature in self.off:
                 args += ["--disable", feature]
@@ -157,12 +157,8 @@ class Codex:
 TOOLS = {"claude": Claude, "agy": Antigravity, "codex": Codex}
 
 
-def usable():
-    return [key for key in TOOLS if key != "codex" or sys.platform == "darwin"]
-
-
 def installed(key):
-    return bool(shutil.which(TOOLS[key].command)) and key in usable()
+    return bool(shutil.which(TOOLS[key].command))
 
 
 def authors(pr):
@@ -180,10 +176,8 @@ def other_than(command):
 def pick(wrote, wanted=None):
     """The AI to review with: one that didn't write the change if possible, else any installed."""
     options = [wanted] if wanted else sorted(filter(installed, TOOLS), key=lambda key: key in wrote)
-    if wanted and wanted not in usable():
-        raise ReviewError(f"{TOOLS[wanted].label} can only review on a Mac for now.")
     for key in options:
         if shutil.which(TOOLS[key].command):
             return TOOLS[key]()
-    names = " or ".join(f"`{TOOLS[key].command}`" for key in options or usable())
+    names = " or ".join(f"`{TOOLS[key].command}`" for key in options or TOOLS)
     raise ReviewError(f"I need an AI tool to review with. Install {names}.")

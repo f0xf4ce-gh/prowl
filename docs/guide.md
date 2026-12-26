@@ -8,7 +8,7 @@ You need:
 - a Mac, or Linux with `bwrap` (bubblewrap) installed
 - Python 3.9 or newer (no Python packages to install)
 - [`gh`](https://cli.github.com), signed in (`gh auth login`)
-- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex` (Mac only), signed in. Two is better, so that one can review the other's code.
+- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex`, signed in. Two is better, so that one can review the other's code.
 
 Install it with [Homebrew](https://brew.sh), which also brings Python, `gh` and `bwrap` if you need them:
 
@@ -94,7 +94,7 @@ A pull request can be hostile, so:
 
 - The copy leaves out files that AI tools treat as settings or instructions at any depth, regardless of case: `.claude/`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `.agents/`, `.agent/`, `.gemini/`, `GEMINI.md`, `AGENTS.md`, `AGENTS.override.md`, `.codex/`, `.cursor/` and `.cursorrules`. `claude -p` and `agy -p` would otherwise run hooks from the project.
 - Git runs without hooks, fsmonitor, LFS smudge or your git filters, and writes symlinks inside the pull request as plain text so they can't point at private files.
-- The reviewer can only read. Claude gets only `Read`, `Grep` and `Glob`, with `--restricted`, `--safe-mode` and no MCP tools or settings. Gemini (`agy`) runs in `--sandbox` with `read_file` allowed only in the review folder and commands, writes, URLs, MCP tools and shared temporary folders denied. Codex reads by running shell commands, so on a Mac it's held to a permission profile (`permissions.prowl`): it can read system files and the copy, not `/private/tmp`, `/private/var/folders` or `/Volumes`, with no writes, no network, a clean shell environment and disabled skills and plugins.
+- The reviewer can only read. Claude gets only `Read`, `Grep` and `Glob`, with `--restricted`, `--safe-mode` and no MCP tools or settings. Gemini (`agy`) runs in `--sandbox` with `read_file` allowed only in the review folder and commands, writes, URLs, MCP tools and shared temporary folders denied. Codex reads by running shell commands, so it's held to a permission profile (`permissions.prowl`): it can read system files and the copy, but not your home folder, shared temporary folders or other disks, with no writes, no network, a clean shell environment and disabled skills and plugins. Codex enforces this with its own sandbox (`sandbox-exec` on a Mac, `bwrap` on Linux).
 - Tests run in a sandbox (`sandbox-exec` on a Mac, `bwrap` on Linux) inside a separate folder beside the review copy, so an AI reading the review copy can't reach files a running test creates. Tests have no network, a clean environment with no tokens or secrets, a 1 GB file-size limit, a 3-minute timeout, and no access to your home folder apart from installed language toolchains and read-only links to your project's installed packages.
 - Terminal control codes are stripped from pull request and AI text before printing.
 - Prowl has no server of its own. Code goes only to the AI tool you chose.
@@ -102,7 +102,7 @@ A pull request can be hostile, so:
 ## Limits
 
 - Only Claude (`claude`), Gemini through Antigravity (`agy`) and Codex (`codex`) are supported so far.
-- Codex works only on a Mac (its limits haven't been checked on Linux) and still receives the person's own `AGENTS.md` from their home folder, though Prowl instructs it to ignore it.
+- Codex still receives the person's own `AGENTS.md` from their home folder, though Prowl instructs it to ignore it.
 - Prowl starts the official AI tools with your own sign-in, and never sees your passwords or tokens. Google's terms allow this for `agy`. Anthropic's and OpenAI's pages didn't clearly say when last checked on 27 December 2026, so check the terms of your own plan.
 - Nothing gets installed. Tests that need packages work only when they're already in `node_modules`, `.venv` or `venv` in your own copy of the project, and you run Prowl from inside it. If a test needs something that's missing, Prowl says the review is incomplete.
 - Files that a project generates and git ignores aren't in the copy, so code that needs them can't be tested.
@@ -117,6 +117,12 @@ PYTHONPATH=src python3 -m unittest discover tests
 ```
 
 From a clone of the repo. The tests use stand-ins for `gh` and the AI tools, so they need no accounts or keys. GitHub Actions runs them on a Mac and on Linux (Python 3.9 and 3.14).
+
+One more test runs the real `codex` against a stand-in model that tries to break its limits. It needs `codex` installed, but no account, and uses none of your plan. GitHub Actions runs it on Linux:
+
+```bash
+PROWL_TEST_CODEX=1 PYTHONPATH=src python3 -m unittest discover tests -k hostile_model
+```
 
 ## Trial
 
