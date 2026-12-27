@@ -5,7 +5,7 @@ A code reviewer that stays quiet until it can prove a bug.
 Prowl reviews a GitHub pull request from your terminal, using the AI tools and plans you already have. It reads the change and the whole project, tries to disprove each hunch, then writes a test for the ones that hold up. You hear about a bug only when that test fails on the new code. Otherwise it prints "Nothing to report."
 
 - **Quiet.** No style comments, scores or summaries.
-- **Your choice of AI.** Pick once with `prowl use`. If you don't, a different AI from the one that wrote the change reviews it when you have one.
+- **Your choice of AI.** List the ones you prefer with `prowl use`, and change it any time. When it can, Prowl picks one that didn't write the change.
 - **Local.** There is no Prowl server. Code goes only to the AI tool you choose, and tests run in a sandbox with no network.
 
 **Status:** early. Expect rough edges, and see the [roadmap](ROADMAP.md) for what's next.

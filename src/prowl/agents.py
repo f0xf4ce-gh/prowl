@@ -206,10 +206,9 @@ def other_than(command, allowed=()):
 
 
 def candidates(wrote, wanted=None, allowed=()):
-    """The AIs to review with, in order. The person's own choice comes first. Otherwise it's
-    one AI, which didn't write the change if possible."""
-    options = [wanted] if wanted else list(allowed) or \
-        sorted(filter(installed, TOOLS), key=lambda key: key in wrote)
+    """The AIs to review with, in order. The person's list keeps its order, except that an AI which
+    wrote the change goes last. Without a list, it's one AI, which didn't write it if possible."""
+    options = [wanted] if wanted else sorted(allowed or filter(installed, TOOLS), key=lambda key: key in wrote)
     found = [TOOLS[key]() for key in options if installed(key)]
     if found:
         return found if allowed else found[:1]

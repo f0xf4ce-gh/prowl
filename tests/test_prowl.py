@@ -195,7 +195,8 @@ class Setup(unittest.TestCase):
         project = os.path.join(self.home, "project")
         subprocess.check_call(["git", "init", "-q", project])
         self.assertIn("No AI chosen", self.use()[1])
-        self.assertEqual(self.use("claude", "agy"), (0, "Reviews here use Claude, then Gemini, through Antigravity.\n"))
+        self.assertEqual(self.use("claude", "agy"), (
+            0, "Reviews here use Claude, then Gemini, through Antigravity. One that wrote the change goes last.\n"))
         self.assertEqual(self.use("agy", "--here", cwd=project)[0], 0)
         self.assertIn("use Gemini", self.use(cwd=project)[1])
         self.assertIn("use Claude", self.use()[1])
@@ -899,10 +900,28 @@ class WholeReview(unittest.TestCase):
             self.assertIn("No other AI is chosen", err)
             self.assertNotIn("--reviewer", err)
 
+    def test_a_chosen_ai_that_wrote_the_change_goes_last(self):
+        self.choose("claude", "agy")
+        because = "Reviewing with Gemini, through Antigravity, because Claude wrote this change.\n"
+        for message, tool, says in ((CLAUDE_SIGNED, "agy", because), ("x", "claude", ""),
+                                    ("x\n\nCo-Authored-By: Gemini <g@x>", "claude", "")):
+            with self.subTest(message):
+                code, _, err = self.review(message=message)
+                self.assertEqual((code, err), (1, says))
+                self.assertEqual({entry["tool"] for entry in self.asked}, {tool})
+
+    def test_a_chosen_ai_that_wrote_the_change_is_still_a_backup(self):
+        self.choose("claude", "agy")
+        with mock.patch.object(agents.Antigravity, "ask", side_effect=ReviewError("limit reached")):
+            code, _, err = self.review()
+        self.assertEqual(code, 1, err)
+        self.assertIn("limit reached\nTrying Claude", err)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
+
     def test_a_chosen_backup_takes_over_when_the_first_cannot_start(self):
         self.choose("claude", "agy")
         with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached")):
-            code, _, err = self.review()
+            code, _, err = self.review(args=["--wrote", "person"])
         self.assertEqual(code, 1, err)
         self.assertIn("limit reached\nTrying Gemini", err)
         self.assertEqual({entry["tool"] for entry in self.asked}, {"agy"})
@@ -1180,7 +1199,7 @@ class WholeReview(unittest.TestCase):
             self.assertIn("Run it again to carry on.", err)
         code, _, err = self.review(again=True)
         self.assertEqual((code, len(self.asked)), (1, 2), err)
-        self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"agy"})
 
     def test_a_limit_during_the_repeat_check_does_not_save_a_repeat(self):
         code, _, err = self.review(hunches=[HUNCH, HUNCH], same=True, args=["--max-calls", "5"])
@@ -1199,8 +1218,8 @@ class WholeReview(unittest.TestCase):
     def test_uses_the_review_a_backup_finished(self):
         self.choose("claude", "agy")
         with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached")):
-            self.review()
-        code, _, err = self.review(again=True)
+            self.review(args=["--wrote", "person"])
+        code, _, err = self.review(args=["--wrote", "person"], again=True)
         self.assertEqual((code, self.asked), (1, []), err)
 
     def test_a_review_goes_on_when_it_cannot_be_saved(self):

@@ -12,6 +12,7 @@ import time
 
 from . import NAME, ReviewError, agents, memory
 from .checkout import current_repo, gh, run
+from .doctor import names
 
 EVERY = 5 * 60
 QUIET = 10 * 60  # how long a pull request must stay unchanged, so a burst of pushes gets one review
@@ -105,8 +106,8 @@ def turn_on(daily_calls):
     choice["daily_calls"] = daily_calls or choice["daily_calls"]
     store("watch.json", choice)
     start_job(command)
-    print(f"Watching {repo}. {agents.TOOLS[chosen[0]].label} reviews pull requests from its owner, members and "
-          f"collaborators, using up to {choice['daily_calls']} AI calls a day in all.\n"
+    print(f"Watching {repo}. It reviews pull requests from the project's owner, members and "
+          f"collaborators with {names(chosen)}, using up to {choice['daily_calls']} AI calls a day in all.\n"
           f"Nothing is posted. To see what it found, run `{NAME} watch`. To stop, run `{NAME} watch off` here.")
     if choice["paused"]:
         print(f"Everything is paused. Start again with `{NAME} watch resume`.")

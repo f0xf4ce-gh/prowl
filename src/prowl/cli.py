@@ -199,7 +199,10 @@ def review(args, outcome):
             saved["since"] = old["head"]
     outcome["since"] = saved["since"]
     outcome["reviewer"] = reviewer.command
-    if args.reviewer or allowed:
+    if allowed and not args.reviewer and allowed[0] in wrote and reviewer.command not in wrote:
+        print(f"Reviewing with {reviewer.label}, because {agents.TOOLS[allowed[0]].label} wrote this change.",
+              file=sys.stderr)
+    elif args.reviewer or allowed:
         log(f"Reviewer: {reviewer.label}")
     else:
         own = " It wrote this change too, but no other AI is installed." if reviewer.command in wrote else ""
@@ -388,10 +391,11 @@ def main(argv=None):
     pr.add_argument("--post", action="store_true",
                     help="comment on the pull request with each proven bug")
     pr.add_argument("--json", action="store_true", help="print one JSON object at the end, for AI agents and scripts")
-    choice = commands.add_parser("use", help="choose which AI reviews, once",
-                                 description="Choose which AI reviews. With nothing, shows your choice.")
+    choice = commands.add_parser("use", help="set which AIs review, in the order you prefer",
+                                 description="Set which AIs review, in the order you prefer. One that wrote the "
+                                             "change goes last. With nothing, shows your choice.")
     choice.add_argument("ai", nargs="*", metavar="AI",
-                        help=f"{', '.join(agents.TOOLS)}, or several with backups after the first. "
+                        help=f"{', '.join(agents.TOOLS)}, or several, starting with your favourite. "
                              f"`auto` lets {NAME} pick")
     choice.add_argument("--here", action="store_true", help="only for the project you're in")
     again = commands.add_parser("recheck", help="check whether the bugs proven in a pull request are fixed",

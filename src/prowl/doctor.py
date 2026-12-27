@@ -48,10 +48,11 @@ def use(keys, here):
         raise ReviewError("--here needs an AI too, like `claude`.")
     chosen = agents.chosen()
     if chosen:
-        print(f"Reviews here use {names(chosen)}.")
+        print(f"Reviews here use {names(chosen)}."
+              + (" One that wrote the change goes last." if len(chosen) > 1 else ""))
     else:
         print(f"No AI chosen, so {NAME} picks one that didn't write the change. "
-              f"Choose with `{NAME} use claude`, or list a backup too: `{NAME} use claude agy`.")
+              f"Choose with `{NAME} use claude`, or list several in the order you prefer: `{NAME} use claude agy`.")
 
 
 def sandbox_problem(work_parent):

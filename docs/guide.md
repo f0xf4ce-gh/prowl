@@ -40,21 +40,25 @@ prowl doctor
 
 ### Choose which AI reviews
 
-Do this once. It covers every project, and there's nothing to set up in each one:
+List the AIs you want, in the order you prefer. It covers every project, and you can change it any time:
 
 ```bash
-prowl use claude
+prowl use claude agy
 ```
+
+An AI that wrote the change goes last, because a different one is more likely to see its mistakes. So here, Gemini reviews what Claude wrote, and Claude reviews everything else. If the first one fails before it has read the change, the next takes over.
 
 | Command | What it does |
 |---|---|
-| `prowl use claude` | Claude reviews everything, including code it wrote |
-| `prowl use claude agy` | Claude reviews. If it fails before it has read the change, Gemini takes over |
+| `prowl use claude agy` | Prefers Claude, then Gemini, with the change's author last |
+| `prowl use claude` | Only Claude reviews, including code it wrote |
 | `prowl use agy --here` | Uses Gemini in this project only |
 | `prowl use` | Shows your choice |
 | `prowl use auto` | Forgets your choice (add `--here` for this project's) |
 
-Once you've chosen, Prowl never uses or suggests another AI unless you name one with `--reviewer`. If you haven't, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
+Prowl knows who wrote a change only if the AI signed a commit or the pull request, or the branch starts with `claude/`, `gemini/` or `codex/`. Otherwise it follows your order. To tell it for one run, add `--wrote claude`.
+
+Prowl never uses or suggests an AI that isn't on your list unless you name one with `--reviewer`. If you have no list, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
 
 Prowl only runs when you, or something you set up, runs it. There's no list of projects to manage.
 
@@ -206,13 +210,13 @@ Start with `prowl doctor`, which checks the sandbox, GitHub and each AI tool.
 | "You're not in a project" | Go to your project's folder, or give the pull request's full link |
 | "This branch has no pull request" | Add a number, like `prowl pr 42` |
 | "This review is incomplete", with something that isn't installed | Install your project's packages in your own copy, then run Prowl from there |
-| An AI failed, or you've reached its limit | Try another one, like `--reviewer agy`, or add a backup with `prowl use claude agy` |
+| An AI failed, or you've reached its limit | Try another one, like `--reviewer agy`, or list more than one with `prowl use claude agy` |
 | "The sandbox can't run tests here" on Ubuntu | Ubuntu may be blocking `bwrap`. Its AppArmor settings control this |
 
 ## How it works
 
 1. It copies the pull request, and the code it started from (at the merge base), into a temporary folder under `~/Library/Caches` on a Mac or `~/.cache` on Linux, with no `.git` folder. Every line in the diff gets an `L` (before) or `R` (after) label.
-2. It uses the AI you chose with `prowl use` or `--reviewer`. If you haven't chosen, it looks for an AI's signature in the commits, pull request description and branch name, and picks a different installed AI if there is one (preferring `claude`, then `agy`, then `codex`).
+2. It looks for an AI's signature in the commits, pull request description and branch name. Then it uses the first AI on your `prowl use` list that didn't write the change, or the first one if they all did. With no list, it does the same with the AIs you have installed (`claude`, then `agy`, then `codex`). `--reviewer` overrides all of this.
 3. The reviewer reads the diff and both copies of the project, and lists up to eight hunches. Each hunch must point at a line in the diff. Every file-reading call must copy back a random receipt code from the diff file, so a reviewer that never opened the files cannot pass as clean.
 4. For each hunch, three at a time, a fresh session tries to disprove it first. If it still looks real, the reviewer writes a small new test file and a command that prints a random marker and fails when the bug happens. Prowl runs the test in a sandbox, giving the reviewer a second try if the test itself didn't show the bug.
 5. If the test shows the bug on the new code, Prowl runs the same test on the older code. If the bug was already there, or the test runs out of time on the older code, the hunch is dropped.
