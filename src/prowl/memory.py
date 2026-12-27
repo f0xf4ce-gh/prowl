@@ -58,14 +58,18 @@ def finished(review):
 
 
 def save(review):
-    """Replace the file in one step, so stopping partway can't leave half of one."""
     target = path(review)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     os.chmod(ROOT, 0o700)  # which keeps other people out of everything inside it
+    write(target, review)
+
+
+def write(target, data):
+    """Replace the file in one step, so stopping partway can't leave half of one."""
     handle, temp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=".part")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump(review, file, indent=1)
+            json.dump(data, file, indent=1)
         os.replace(temp, target)
     except BaseException:
         os.remove(temp)

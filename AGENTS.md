@@ -32,6 +32,7 @@ PYTHONPATH=src python3 -m unittest discover tests -k test_two_bugs_on_one_line
 | `src/prowl/review.py` | The review: find hunches, disprove, prove, judge |
 | `src/prowl/agents.py` | Runs each AI tool read-only, and picks the reviewer |
 | `src/prowl/checkout.py` | Copies a pull request safely |
+| `src/prowl/watch.py` | Reviews pull requests by itself, on a Mac |
 | `src/prowl/sandbox.py` | Runs a test with no network or secrets |
 | `src/prowl/memory.py` | Saves reviews on this computer |
 | `src/prowl/processes.py` | Starts programs, and stops them all together |

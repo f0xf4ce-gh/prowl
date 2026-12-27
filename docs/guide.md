@@ -119,6 +119,35 @@ To delete everything saved about the project you're in, or one you name with `--
 prowl forget
 ```
 
+## Let it work on its own
+
+On a Mac, Prowl can review new pull requests by itself. Turn it on in each project you want:
+
+```bash
+cd ~/my-project
+prowl watch on
+```
+
+It only shows you what it finds. **It posts nothing to GitHub.**
+
+| Command | What it does |
+|---|---|
+| `prowl watch` | Shows what it's watching, what it found and how many AI calls it used today |
+| `prowl watch on` | Watches the project you're in. Choose an AI first, with `prowl use` |
+| `prowl watch on --daily-calls 100` | Changes the limit on AI calls a day, for all projects together (60 at first) |
+| `prowl watch off` | Stops watching this project. Add `--repo owner/name` if you're not in it |
+| `prowl watch pause`, `prowl watch resume` | Stops and restarts everything |
+
+- macOS starts it every 5 minutes while your Mac is awake. It checks GitHub, does any work and exits.
+- It reviews a pull request once it has seen no new push for 10 minutes. It skips drafts.
+- It only reviews pull requests from the project's owner, members and collaborators. Otherwise a stranger could use up your plan and run tests on your Mac. To review someone else's, run `prowl pr` yourself.
+- It starts a review only if at least 30 of the day's calls are left, or a whole day's if your limit is lower.
+- If a review fails, for example because you've reached your plan's limit, it tries up to 3 more times, waiting longer each time.
+- Tests use the packages installed in the copy of the project where you ran `prowl watch on`. macOS may not let it read projects in Desktop, Documents or Downloads.
+- Before you uninstall Prowl, turn it off in every project.
+
+Check that your AI plan allows this. The plans' terms don't clearly cover scheduled use.
+
 ## Use it from an AI agent
 
 `prowl pr --help` tells an agent how to run Prowl and read the result. To have your agent use it in every project, add this to its instructions, such as `~/.claude/CLAUDE.md`:

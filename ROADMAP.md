@@ -7,11 +7,11 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 - Reports a bug only when a failing test proves it
 - Picks up a stopped review where it left off, skips work it has already done, and reviews only what's new after a push
 - Checks whether a bug it found is fixed, or has come back
+- Reviews new pull requests by itself in the projects you choose, on a Mac, and shows you what it found
 - Remembers which AI you want, and gives AI agents a result they can read
 
 **Next: work on its own**
 - Post proven bugs as GitHub comments, first when you ask and then by itself
-- Watch the projects you turn it on for, on your own computer
 
 **Then: learn your repo**
 - Learn from your corrections and from bugs it missed
@@ -19,7 +19,7 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 
 **Later**
 - Review changes before you open a pull request
-- Run on Windows
+- Run on Windows, and watch projects on Linux
 
 **Not planned**
 - Style comments, scores or pull request summaries

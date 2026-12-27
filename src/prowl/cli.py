@@ -8,7 +8,7 @@ import signal
 import sys
 import tempfile
 
-from . import NAME, ReviewError, __version__, agents, memory, sandbox
+from . import NAME, ReviewError, __version__, agents, memory, sandbox, watch
 from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, follows, number_diff, run
 from .doctor import doctor, use
 from .review import PROMPTS, LimitReached, Review, recheck, still_there
@@ -378,6 +378,15 @@ def main(argv=None):
                                 epilog="exit codes: 0 all fixed, 1 a bug is still there, 2 can't tell")
     again.add_argument("number", nargs="?", help="its number or link; default: the branch you're on")
     again.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
+    watching = commands.add_parser("watch", help="review pull requests by itself in a project you choose",
+                                   description="Review new pull requests by itself. Nothing is posted to GitHub. "
+                                               "With nothing, shows what it's watching and what it found.")
+    watching.add_argument("do", nargs="?", choices=["on", "off", "pause", "resume", "run"],
+                          help="on or off: the project you're in. pause or resume: everything. "
+                               "run: check once now, as the background job does")
+    watching.add_argument("--daily-calls", type=at_least_one, metavar="N",
+                          help=f"with on: AI calls a day, for all projects together (default {watch.DAILY_CALLS})")
+    watching.add_argument("--repo", metavar="OWNER/NAME", help="with off: a project you're not in")
     lose = commands.add_parser("forget", help="delete the reviews saved for a project")
     lose.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     commands.add_parser("doctor", help="check that everything is set up")
@@ -397,6 +406,11 @@ def main(argv=None):
             return NOTHING
         if args.what == "recheck":
             return recheck_command(args)
+        if args.what == "watch":
+            {"on": lambda: watch.turn_on(args.daily_calls), "off": lambda: watch.turn_off(args.repo),
+             "pause": lambda: watch.pause(True), "resume": lambda: watch.pause(False), "run": watch.run_once,
+             None: lambda: print(clean(watch.status()))}[args.do]()
+            return NOTHING
         if args.what == "forget":
             return forget(args.repo)
         return review(args, new_outcome())

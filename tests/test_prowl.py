@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from prowl import ReviewError, __version__, agents, cli, memory, sandbox
+from prowl import ReviewError, __version__, agents, cli, memory, sandbox, watch
 from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
 from prowl.review import Review, installed_commands, safe_test_path, shows_bug
 
@@ -232,6 +232,125 @@ class Setup(unittest.TestCase):
         self.fake("gh")
         self.fake("claude", code=1)
         self.assertEqual(self.doctor()[0], 2)
+
+
+class Watching(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        use_empty_memory(self, self.root)
+        use_empty_git_settings(self, self.root)
+        self.now, self.pulls, self.reviews = 1_000_000, [self.pull()], []
+        self.outcome = {"result": "nothing_proven", "message": "", "calls": 5, "bugs": []}
+        for patch in (mock.patch.object(watch, "gh", side_effect=lambda path: self.pulls),
+                      mock.patch.object(watch, "review", side_effect=self.review),
+                      mock.patch.object(watch.time, "time", side_effect=lambda: self.now),
+                      mock.patch.object(watch, "launchctl", return_value=mock.Mock(returncode=0)),
+                      mock.patch.object(watch, "plist", return_value=os.path.join(self.root, "agents", "x.plist")),
+                      mock.patch.object(watch, "current_repo", side_effect=lambda: self.here),
+                      mock.patch("sys.platform", "darwin"),
+                      mock.patch.object(sys, "argv", ["/bin/prowl"])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.here = "Me/shop"
+        agents.choose(["claude"], False)
+
+    def pull(self, number=1, head="a", draft=False, who="OWNER"):
+        return {"number": number, "title": "T", "draft": draft, "author_association": who, "head": {"sha": head}}
+
+    def review(self, repo, number, folder, calls):
+        self.reviews.append((repo, number, calls))
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+    def prowl(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = cli.main(["watch", *args])
+        return code, out.getvalue()
+
+    def later(self, minutes):
+        self.now += minutes * 60
+        before = len(self.reviews)
+        self.assertEqual(self.prowl("run")[0], 0)
+        return len(self.reviews) - before
+
+    def test_reviews_once_after_ten_quiet_minutes(self):
+        self.prowl("on")
+        self.assertEqual([self.later(0), self.later(5)], [0, 0])
+        self.pulls = [self.pull(head="b")]  # a push starts the wait again
+        self.assertEqual([self.later(5), self.later(9), self.later(1), self.later(60)], [0, 0, 1, 0])
+        self.assertIn("Me/shop#1  T\n    nothing proven", self.prowl()[1])
+
+    def test_leaves_drafts_strangers_and_other_projects_alone(self):
+        self.pulls = [self.pull(1, draft=True), self.pull(2, who="CONTRIBUTOR"), self.pull(3, who="NONE")]
+        self.later(0)
+        self.prowl("on")
+        self.assertEqual([self.later(0), self.later(60)], [0, 0])
+        self.pulls = [self.pull(4)]
+        self.prowl("pause")
+        self.assertEqual([self.later(0), self.later(60)], [0, 0])
+        self.prowl("resume")
+        self.assertEqual([self.later(0), self.later(60)], [0, 1])
+
+    def test_the_daily_limit_covers_everything_and_survives_being_killed(self):
+        self.prowl("on", "--daily-calls", "40")
+        self.pulls = [self.pull(n) for n in (1, 2, 3)]
+        self.outcome["calls"] = 8
+        self.later(0)
+        self.assertEqual(self.later(10), 2)  # 40, then 32, and 24 isn't enough to start another
+        self.assertEqual([calls for _, _, calls in self.reviews], [40, 32])
+        with mock.patch.object(watch.datetime, "date") as date:
+            date.today.return_value.isoformat.return_value = "tomorrow"
+            self.outcome = KeyboardInterrupt()
+            self.now += 60
+            self.assertEqual(self.prowl("run")[0], 130)
+            self.assertEqual(watch.progress()["used"], 40)
+
+    def test_failures_are_retried_less_and_less_then_dropped(self):
+        self.prowl("on", "--daily-calls", "1000")
+        self.outcome = {"result": "failed", "message": "limit reached", "calls": 1, "bugs": []}
+        self.later(0)
+        self.assertEqual([self.later(m) for m in (10, 29, 1, 59, 1, 120, 999, 999)], [1, 0, 1, 0, 1, 1, 0, 0])
+        self.assertIn("won't try again until it changes\n      limit reached", self.prowl()[1])
+
+    def test_one_broken_project_does_not_stop_another(self):
+        self.prowl("on")
+        self.here = "me/other"
+        self.prowl("on")
+        with mock.patch.object(watch, "gh", side_effect=lambda path: self.pulls if "other" in path else
+                               (_ for _ in ()).throw(ReviewError("no internet"))):
+            self.later(0)
+            self.assertEqual(self.later(10), 1)
+        self.assertIn("Couldn't check it: no internet", self.prowl()[1])
+
+    def test_the_job_lasts_as_long_as_something_is_watched(self):
+        job = watch.plist()
+        self.prowl("on")
+        self.here = "me/other"
+        self.prowl("on")
+        with open(job, "rb") as file:
+            self.assertEqual(watch.plistlib.load(file)["ProgramArguments"], ["/bin/prowl", "watch", "run"])
+        self.prowl("off", "--repo", "me/SHOP")
+        self.assertTrue(os.path.exists(job))
+        self.prowl("off", "--repo", "me/other")
+        self.assertFalse(os.path.exists(job))
+        self.assertIn("Not watching anything", self.prowl()[1])
+
+    def test_needs_a_chosen_ai(self):
+        agents.choose([], False)
+        code, out = self.prowl("on")
+        self.assertEqual((code, watch.settings()["repos"]), (2, {}))
+        self.assertIn("prowl use claude", out)
+
+    def test_shows_the_bugs_it_would_report(self):
+        self.prowl("on")
+        self.outcome = {"result": "bugs", "message": "", "calls": 3,
+                        "bugs": [{"id": "abc123", "file": "shop.py", "title": "Bad\x1b[2J", "line": 2}]}
+        self.later(0)
+        self.later(10)
+        self.assertIn("1 bug proven\n      [bug abc123] shop.py: Bad[2J", self.prowl()[1])
 
 
 class Guards(unittest.TestCase):
@@ -533,6 +652,23 @@ class WholeReview(unittest.TestCase):
         code, out, err = self.review(again=True, hunches=[])
         self.assertEqual((code, self.asked), (1, []), err)
         self.assertIn("still there", out)
+
+    def test_the_watcher_runs_a_real_review(self):
+        self.review()
+        project = os.path.join(self.root, "mine")
+        os.mkdir(project)
+        for name in ("json", "prowl"):  # Python would import these if it looked where it was started
+            with open(os.path.join(project, name + ".py"), "w") as file:
+                file.write("raise SystemExit('ran the project')")
+        env = {key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")}
+        # It's a separate process, so it needs its own empty memory.
+        env.update(PATH=self.bin + os.pathsep + os.environ["PATH"])
+        real, start = subprocess.Popen, f"from prowl import memory; memory.ROOT = {memory.ROOT!r}; from prowl.cli"
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(watch.subprocess, "Popen", side_effect=lambda args, **options: real(
+                    [arg.replace("from prowl.cli", start) for arg in args], **options)):
+            outcome = watch.review("me/shop", 1, project, 9)
+        self.assertEqual((outcome["result"], outcome["calls"], len(outcome["bugs"])), ("bugs", 0, 1), outcome)
 
     def test_a_fixed_bug_is_not_reported(self):
         self.review()
