@@ -386,7 +386,7 @@ def main(argv=None):
     pr.add_argument("--again", action="store_true", help="start over, ignoring the saved review")
     pr.add_argument("--max-calls", type=at_least_one, metavar="N", help="stop after asking the AI N times")
     pr.add_argument("--post", action="store_true",
-                    help="comment on the pull request with each proven bug, from your GitHub account")
+                    help="comment on the pull request with each proven bug")
     pr.add_argument("--json", action="store_true", help="print one JSON object at the end, for AI agents and scripts")
     choice = commands.add_parser("use", help="choose which AI reviews, once",
                                  description="Choose which AI reviews. With nothing, shows your choice.")
@@ -409,6 +409,10 @@ def main(argv=None):
                           help=f"with on: AI calls a day, for all projects together (default {watch.DAILY_CALLS})")
     watching.add_argument("--repo", metavar="OWNER/NAME", help="with off: a project you're not in")
     again.add_argument("--post", action="store_true", help="reply to Prowl's own comments about bugs that are fixed")
+    poster = commands.add_parser("post-as", help="choose which GitHub account comments",
+                                 description="Choose which GitHub account --post comments from. "
+                                             "With nothing, shows your choice.")
+    poster.add_argument("account", nargs="?", help="an account that `gh` is signed in to, or `me` for your own")
     lose = commands.add_parser("forget", help="delete the reviews saved for a project")
     lose.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     commands.add_parser("doctor", help="check that everything is set up")
@@ -425,6 +429,9 @@ def main(argv=None):
             return NOTHING if doctor(WORK_PARENT) else FAILED
         if args.what == "use":
             use(args.ai, args.here)
+            return NOTHING
+        if args.what == "post-as":
+            github.post_as(args.account)
             return NOTHING
         if args.what == "recheck":
             return recheck_command(args)

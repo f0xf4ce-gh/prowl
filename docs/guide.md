@@ -101,11 +101,19 @@ prowl pr 42 --post
 
 - Each proven bug gets a comment on its line, with the failing test folded away. They're sent together, so people get one notification.
 - If a bug isn't on a line that GitHub shows in the pull request, it goes in the review's main text.
-- Comments come from your own GitHub account, and say they're automated.
+- Comments come from your own GitHub account unless you choose another, and say they're automated.
 - Nothing is posted if no bug is proven, or if the pull request changed during the review.
 - The same bug isn't posted twice. If you've already reviewed it, adding `--post` uses no more AI. `--again` can find the same bug afresh, and would post it again.
 - When a bug on a line is fixed, `prowl pr 42 --post` or `prowl recheck 42 --post` replies to its comment once.
 - It never approves, blocks or merges anything.
+
+You don't need another account. If you'd like Prowl's comments kept apart from yours:
+
+1. Create an account on GitHub, and invite it to any private repo where it should comment. In a repo that belongs to a person, not an organization, this also gives it write access.
+2. Sign in to it with `gh auth login`, then go back to your own with `gh auth switch`.
+3. Run `prowl post-as ACCOUNT`.
+
+Prowl uses that account only to post. Everything else runs as you, and Prowl never gives its sign-in to an AI or a test. If it's signed out, Prowl says so and posts nothing. `prowl post-as me` goes back to your own.
 
 ### What Prowl remembers
 

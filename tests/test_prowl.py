@@ -724,6 +724,50 @@ class WholeReview(unittest.TestCase):
             self.assertEqual([post["path"] for post in self.posts()[1:]], ["repos/me/shop/pulls/1/comments/1/replies"])
         self.assertIn(f"Fixed in {self.commits[1][:7]}", self.posts()[1]["data"]["body"])
 
+    def post_as(self, *name):
+        self.review(hunches=[])  # to set up the stand-in for `gh`
+        env = {"FAKE_GH": os.path.join(self.root, "FAKE_GH"), "PATH": self.bin + os.pathsep + os.environ["PATH"]}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return cli.main(["post-as", *name]), out.getvalue()
+
+    def test_only_the_call_that_posts_acts_as_the_chosen_account(self):
+        self.assertEqual(self.post_as(), (0, "Comments come from your own GitHub account.\n"))
+        self.assertEqual(self.post_as("prowl-reviewer"), (0, "Comments come from prowl-reviewer.\n"))
+        code, out, err = self.review(args=["--post"])
+        self.assertEqual((code, [sent["me"] for sent in self.posts()]), (1, ["prowl-reviewer"]), err)
+        self.assertNotIn("token-for-prowl-reviewer", [entry["token"] for entry in self.asked])
+        kept = [os.path.join(folder, name) for folder, _, names in os.walk(memory.ROOT) for name in names]
+        self.assertTrue(kept)
+        for path in kept + [os.path.join(self.root, "settings")]:
+            with open(path) as file:
+                self.assertNotIn("token-for-", file.read())
+        self.assertNotIn("token-for-", out + err)
+        self.review(again=True, args=["--post"])
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_choosing_an_account_does_not_post_everything_again(self):
+        self.review(args=["--post"])
+        subprocess.check_call(["git", "config", "--global", "prowl.account", "prowl-reviewer"])
+        self.review(again=True, args=["--post"])
+        self.assertEqual([sent["me"] for sent in self.posts()], ["me"])
+
+    def test_never_falls_back_to_the_persons_own_account(self):
+        for bad in ("someone-else", "a b"):
+            self.assertEqual(self.post_as(bad)[0], 2)
+            self.assertIsNone(post.account())
+        subprocess.check_call(["git", "config", "--global", "prowl.account", "signed-out"])
+        code, _, err = self.review(args=["--post"])
+        self.assertEqual((code, self.posts()), (1, []))
+        self.assertIn("isn't signed in as signed-out", err)
+        self.assertEqual(self.post_as("me"), (0, "Comments come from your own GitHub account.\n"))
+
+    def test_says_when_the_account_has_no_access(self):
+        subprocess.check_call(["git", "config", "--global", "prowl.account", "prowl-reviewer"])
+        with mock.patch.object(post, "send", side_effect=ReviewError("`gh` failed: gh: Not Found (HTTP 404)")):
+            _, _, err = self.review(args=["--post"])
+        self.assertIn("prowl-reviewer can't comment on me/shop. If it's private, invite", err)
+
     def test_posts_nothing_when_nothing_is_proven(self):
         for options in ({"hunches": []}, {"proof": {**PROOF, "real": False}}, {"proof": "fail"}):
             self.review(args=["--post"], **options)

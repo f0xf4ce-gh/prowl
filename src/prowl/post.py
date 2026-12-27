@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from . import ReviewError, clean
+from . import NAME, ReviewError, agents, clean
 from .checkout import gh, number_diff, run
 
 HOME = "https://github.com/f0xf4ce-gh/prowl"
@@ -57,8 +57,44 @@ def lines(path):
     return [json.loads(line) for line in found.splitlines() if line]
 
 
-def send(path, data):
-    return json.loads(run(["gh", "api", path, "--method", "POST", "--input", "-"], text=json.dumps(data)))
+def account():
+    """The GitHub account chosen with `prowl post-as`, or None for the person's own."""
+    code, name = agents.git_config("--get", f"{NAME}.account")
+    if code not in (0, 1):  # posting as the wrong account can't be taken back
+        raise ReviewError(f"I can't read which account to post as: {name[-200:]}")
+    return name or None
+
+
+def signed_in_as(name):
+    """What `gh` needs to act as that account. Only a call that posts, or checks the account, gets this."""
+    try:
+        token = run(["gh", "auth", "token", "--hostname", "github.com", "--user", name]).strip()
+    except ReviewError:
+        token = ""
+    if not token:
+        raise ReviewError(f"`gh` isn't signed in as {name}. Run `gh auth login`, "
+                          "then `gh auth switch` to go back to your own account.")
+    return dict(os.environ, GH_TOKEN=token)
+
+
+def post_as(name):
+    """Save or show which account comments."""
+    if name == "me":
+        code, problem = agents.git_config("--global", "--unset-all", f"{NAME}.account")
+        if code not in (0, 5):  # 5 means there was nothing to forget
+            raise ReviewError(f"I couldn't save that: {problem[-300:]}")
+    elif name:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", name):
+            raise ReviewError(f"`{name}` isn't a GitHub account name.")
+        name = run(["gh", "api", "user", "--jq", ".login"], env=signed_in_as(name)).strip()
+        code, problem = agents.git_config("--global", "--replace-all", f"{NAME}.account", name)
+        if code:
+            raise ReviewError(f"I couldn't save that: {problem[-300:]}")
+    print(f"Comments come from {account() or 'your own GitHub account'}.")
+
+
+def send(path, data, env=None):
+    return json.loads(run(["gh", "api", path, "--method", "POST", "--input", "-"], text=json.dumps(data), env=env))
 
 
 def post(repo, number, head, since, bugs, fixed):
@@ -68,16 +104,27 @@ def post(repo, number, head, since, bugs, fixed):
     pull = f"repos/{repo}/pulls/{number}"
     if gh(pull)["head"]["sha"] != head:
         raise ReviewError("the pull request changed during the review, so nothing was posted. Run it again.")
-    me = run(["gh", "api", "user", "--jq", ".login"]).strip()
-    # Only our own, or anyone could stop a bug being posted by copying its mark.
-    comments = [comment for comment in lines(f"{pull}/comments") if comment["login"] == me]
+    poster = account()
+    env = signed_in_as(poster) if poster else None
+    # Only our own, or anyone could stop a bug being posted by copying its mark. Both accounts count,
+    # so choosing another doesn't post everything again.
+    ours = {run(["gh", "api", "user", "--jq", ".login"]).strip(), poster}
+    comments = [comment for comment in lines(f"{pull}/comments") if comment["login"] in ours]
     said = "\n".join((item["body"] or "") for item in
-                     comments + [review for review in lines(f"{pull}/reviews") if review["login"] == me])
+                     comments + [review for review in lines(f"{pull}/reviews") if review["login"] in ours])
+
+    def say(path, data):
+        try:
+            return send(path, data, env)
+        except ReviewError as problem:
+            if poster and re.search(r"HTTP 40[34]", str(problem)):
+                raise ReviewError(f"{poster} can't comment on {repo}. If it's private, invite that account to it.")
+            raise
     for bug in fixed:
         thread = next((comment["id"] for comment in comments if mark(bug) in comment["body"]), None)
         if thread and mark(bug, ":fixed") not in said:
-            send(f"{pull}/comments/{thread}/replies",
-                 {"body": f"Fixed in {head[:7]}: the test passes now.\n{mark(bug, ':fixed')}"})
+            say(f"{pull}/comments/{thread}/replies",
+                {"body": f"Fixed in {head[:7]}: the test passes now.\n{mark(bug, ':fixed')}"})
     bugs = [bug for bug in bugs if mark(bug) not in said]
     if not bugs:
         return None
@@ -93,7 +140,7 @@ def post(repo, number, head, since, bugs, fixed):
     body = [f"Prowl proved {count} in {head[:7]}, each with a failing test."]
     for bug in others:
         body += [f"In {plain(bug['file'])}:", describe(bug, number)]
-    return send(f"{pull}/reviews", {
+    return say(f"{pull}/reviews", {
         "commit_id": head, "event": "COMMENT", "body": "\n\n".join(body),
         "comments": [{"path": bug["file"], "side": {"L": "LEFT", "R": "RIGHT"}[bug["side"]], "line": bug["line"],
                       "body": describe(bug, number)} for bug in placed]})["html_url"]

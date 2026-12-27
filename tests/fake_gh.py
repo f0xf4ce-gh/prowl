@@ -7,6 +7,13 @@ import sys
 
 data = json.load(open(os.environ["FAKE_GH"]))
 path = sys.argv[2]
+token = os.environ.get("GH_TOKEN", "")
+if sys.argv[1:3] == ["auth", "token"]:
+    if sys.argv[-1] != "prowl-reviewer":
+        sys.exit("no oauth token found")
+    print("token-for-prowl-reviewer")
+    sys.exit()
+me = token[len("token-for-"):] if token.startswith("token-for-") else "me"
 posts = os.environ["FAKE_GH"] + ".posts"
 sent = [json.loads(line) for line in open(posts)] if os.path.exists(posts) else []
 
@@ -14,20 +21,20 @@ sent = [json.loads(line) for line in open(posts)] if os.path.exists(posts) else 
 def written(kind):
     """What `gh` prints for a list, from what was sent before."""
     if kind == "reviews":
-        found = [post for post in sent if post["path"].endswith("/reviews")]
+        found = [(post, post["data"]) for post in sent if post["path"].endswith("/reviews")]
     else:
-        found = [c for post in sent for c in post["data"].get("comments", [post["data"]])
+        found = [(post, c) for post in sent for c in post["data"].get("comments", [post["data"]])
                  if post["path"].endswith("/reviews") or post["path"].endswith("/replies")]
-    for place, item in enumerate(found):
-        print(json.dumps({"id": place + 1, "body": item.get("data", item)["body"], "login": data.get("me", "me")}))
+    for place, (post, item) in enumerate(found):
+        print(json.dumps({"id": place + 1, "body": item["body"], "login": post["me"]}))
 
 
 if "--input" in sys.argv:
     with open(posts, "a") as file:
-        file.write(json.dumps({"path": path, "data": json.load(sys.stdin)}) + "\n")
+        file.write(json.dumps({"path": path, "data": json.load(sys.stdin), "me": me}) + "\n")
     print(json.dumps({"html_url": "https://github.com/me/shop/pull/1#review"}))
 elif path == "user":
-    print("me")
+    print(me)
 elif "/pulls/1/reviews?" in path or "/pulls/1/comments?" in path:
     written(path.split("?")[0].split("/")[-1])
 elif "-H" in sys.argv:
