@@ -1054,6 +1054,20 @@ class WholeReview(unittest.TestCase):
         self.assertEqual((code, len(self.asked)), (1, 2), err)
         self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
 
+    def test_a_limit_during_the_repeat_check_does_not_save_a_repeat(self):
+        code, _, err = self.review(hunches=[HUNCH, HUNCH], same=True, args=["--max-calls", "5"])
+        self.assertEqual((code, len(self.asked)), (2, 5), err)  # find, then disprove and judge twice
+        code, out, err = self.review(again=True, hunches=[HUNCH, HUNCH], same=True)
+        self.assertEqual((code, out.count("[bug ")), (1, 1), err)
+
+    def test_says_so_when_it_cannot_forget(self):
+        self.review()
+        err = io.StringIO()
+        with mock.patch("builtins.input", return_value="y"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err), mock.patch("shutil.rmtree", side_effect=PermissionError(13, "Denied")):
+            self.assertEqual(cli.main(["forget", "--repo", "me/shop"]), 2)
+        self.assertIn("couldn't delete all of it", err.getvalue())
+
     def test_uses_the_review_a_backup_finished(self):
         self.choose("claude", "agy")
         with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached")):

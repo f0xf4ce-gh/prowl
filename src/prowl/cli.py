@@ -318,7 +318,10 @@ def forget(repo):
     if answer.strip().lower() not in ("y", "yes"):
         print("Nothing was deleted.")
         return NOTHING
-    memory.forget(repo)
+    try:
+        memory.forget(repo)
+    except OSError as problem:
+        raise ReviewError(f"I couldn't delete all of it: {problem}")
     print("Deleted.")
     return NOTHING
 

@@ -261,8 +261,11 @@ class Review:
             jobs = {pool.submit(self.test, hunches[place]): place for place in left}
             for done, job in enumerate(as_completed(jobs), len(settled) + 1):
                 finding, why, problem, notes = job.result()
-                if finding and self.repeats(finding, findings):
-                    finding, why = None, "it repeats a bug already proven"
+                try:
+                    if finding and self.repeats(finding, findings):
+                        finding, why = None, "it repeats a bug already proven"
+                except LimitReached as limit:  # saving it now would keep a repeat for good
+                    finding, problem = None, str(limit)
                 if finding:
                     finding["id"] = secrets.token_hex(3)
                 ending = {"hunch": jobs[job], "result": "proven" if finding else "unchecked" if problem else "dropped",
@@ -326,6 +329,8 @@ class Review:
         reported = "\n".join(f"- {f['side']}{f['line']}: {f['title']}. {f['reason']}" for f in nearby)
         try:
             return self.call(SAME.format(reported=reported, **finding), REPEAT)["repeat"]
+        except LimitReached:
+            raise
         except ReviewError:
             return False  # Better to show a proven bug twice than to lose one.
 
