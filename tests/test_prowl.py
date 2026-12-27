@@ -495,6 +495,45 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(self.review(again=True)[:2], (code, out))
         self.assertEqual(self.asked, [])
 
+    def test_a_new_push_is_reviewed_from_the_last_finished_review(self):
+        self.review(hunches=[])
+        first = self.commits[1]
+        self.push({"other.py": "x = 1\n"})
+        code, _, err = self.review(again=True, hunches=[])
+        self.assertEqual((code, self.saved_since()), (0, first), err)
+        self.assertIn(f"only what's new since {first[:7]}", err)
+        self.push({"other.py": "x = 2\n"})
+        self.review(again=True, hunches=[], args=["--again"])
+        self.assertIsNone(self.saved_since())
+
+    def saved_since(self):
+        """What the newest review was compared with, and that it's what the AI was given."""
+        head = self.commits[1]
+        saved = next(review for review in memory.everything("me/shop") if review["head"] == head)
+        # The change to shop.py came first, so it's only shown when everything is reviewed.
+        self.assertEqual("sum(prices[1:])" in self.asked[0]["changes"], saved["since"] is None)
+        return saved["since"]
+
+    def test_everything_is_reviewed_after_a_force_push_or_an_unfinished_review(self):
+        self.review(hunches=[])
+        base, first = self.commits
+        self.git("reset", "-q", "--hard", base)
+        self.push({"shop.py": AFTER + "# rebased\n"})
+        self.review(again=True, hunches=[])
+        self.assertIsNone(self.saved_since())
+
+        self.review(proof="fail")
+        self.push({"other.py": "x = 1\n"})
+        self.review(again=True, hunches=[])
+        self.assertIsNone(self.saved_since())
+
+    def test_a_push_with_nothing_to_read_still_checks_earlier_bugs(self):
+        self.review()
+        self.push({"empty.py": ""})
+        code, out, err = self.review(again=True, hunches=[])
+        self.assertEqual((code, self.asked), (1, []), err)
+        self.assertIn("still there", out)
+
     def test_a_fixed_bug_is_not_reported(self):
         self.review()
         self.push({"shop.py": BEFORE + "# more\n"})

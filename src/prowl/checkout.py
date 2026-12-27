@@ -61,6 +61,14 @@ class PullRequest:
             page += 1
 
 
+def follows(pr, commit):
+    """Whether the pull request only added to `commit`. A rebase or force push doesn't."""
+    try:
+        return gh(f"repos/{pr.repo}/compare/{commit}...{pr.head}")["merge_base_commit"]["sha"] == commit
+    except ReviewError:  # GitHub no longer has it
+        return False
+
+
 def current_repo():
     try:
         return run(["gh", "api", "repos/{owner}/{repo}", "--jq", ".full_name"]).strip()
@@ -90,26 +98,28 @@ def strip_tool_config(root):
 
 
 class Checkout:
-    """`work/project` is the change, `work/before` is the code it started from."""
+    """`work/project` is the change, `work/before` is the code it started from, or `since` if that part
+    of the pull request was reviewed already."""
 
-    def __init__(self, pr, work):
+    def __init__(self, pr, work, since=None):
+        base = since or pr.base
         self.work = work
         self.project = os.path.join(work, "project")
         self.before = os.path.join(work, "before")
         self.git_dir = os.path.join(work, "git")
         run(["git", "init", "-q", "--bare", "--template=", self.git_dir])
-        self._git("fetch", "-q", "--no-tags", "--depth=1", pr.clone_url, pr.base,
+        self._git("fetch", "-q", "--no-tags", "--depth=1", pr.clone_url, base,
                   f"refs/pull/{pr.number}/head")
         fetched = self._git("rev-parse", "--verify", f"{pr.head}^{{commit}}", check=False)
         if fetched.strip() != pr.head:
             raise ReviewError("The pull request changed while it was being fetched. Run it again.")
         self._export(pr.head, self.project)
-        self._export(pr.base, self.before)
+        self._export(base, self.before)
         self.hidden = strip_tool_config(self.project)
         strip_tool_config(self.before)
         self.diff = self._git("diff", "--no-ext-diff", "--no-textconv", "--no-color",
                               "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
-                              pr.base, pr.head)
+                              base, pr.head)
         shutil.rmtree(self.git_dir)
 
     def _git(self, *args, check=True, env=None):

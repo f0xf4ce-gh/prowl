@@ -28,7 +28,7 @@ def path(review):
 def new(pr, reviewer, prompts):
     """A review with nothing in it yet. `hunches` is None until the AI has listed them."""
     return {"format": FORMAT, "repo": pr.repo, "number": pr.number, "base": pr.base, "head": pr.head,
-            "reviewer": reviewer, "prompts": prompts, "calls": 0, "hunches": None, "settled": [], "earlier": None}
+            "reviewer": reviewer, "prompts": prompts, "since": None, "calls": 0, "hunches": None, "settled": [], "earlier": None}
 
 
 def load(review):
@@ -40,6 +40,14 @@ def load(review):
         return review
     same = ("format", "number", "base", "head", "reviewer", "prompts")
     return saved if isinstance(saved, dict) and all(saved.get(key) == review[key] for key in same) else review
+
+
+def previous(review, reviewers):
+    """The newest finished review of an earlier commit of this pull request, or None."""
+    found = [old for old in everything(review["repo"])
+             if old["number"] == review["number"] and old["head"] != review["head"] and finished(old)
+             and old["reviewer"] in reviewers and all(old[key] == review[key] for key in ("base", "prompts"))]
+    return found[0] if found else None
 
 
 def finished(review):
@@ -72,18 +80,23 @@ def reviews(repo):
         return []
 
 
-def bugs(repo):
-    """Every bug proven in a project, newest review first, each with the review it came from."""
+def everything(repo):
+    """Every review saved for a project, newest first."""
     home = os.path.join(folder(repo), "reviews")
-    seen = set()
     for name in sorted(reviews(repo), key=lambda name: os.path.getmtime(os.path.join(home, name)), reverse=True):
         try:
             with open(os.path.join(home, name), encoding="utf-8") as file:
                 review = json.load(file)
         except (OSError, ValueError):
             continue
-        if not isinstance(review, dict) or review.get("format") != FORMAT:
-            continue
+        if isinstance(review, dict) and review.get("format") == FORMAT:
+            yield review
+
+
+def bugs(repo):
+    """Every bug proven in a project, newest review first, each with the review it came from."""
+    seen = set()
+    for review in everything(repo):
         for bug in [settled["bug"] for settled in review["settled"]]:
             if bug and bug["id"] not in seen:
                 seen.add(bug["id"])

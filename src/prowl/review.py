@@ -229,6 +229,9 @@ class Review:
         """Ask for hunches, unless an earlier run of this review already did."""
         if self.saved["hunches"] is not None:
             return self.saved["hunches"]
+        if not self.covered:  # only here to look back at earlier bugs
+            self.saved["hunches"] = []
+            return []
         hidden = ""
         if self.checkout.hidden:
             hidden = "These AI tool settings were removed from both folders: " + ", ".join(

@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from . import NAME, ReviewError, __version__, agents, memory, sandbox
-from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, number_diff, run
+from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, follows, number_diff, run
 from .doctor import doctor, use
 from .review import PROMPTS, LimitReached, Review, recheck, still_there
 
@@ -131,7 +131,7 @@ def workspace():
 
 def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: None, **memories):
     """Copy the pull request into `work`. Returns a review to run, or None if there's nothing to read."""
-    checkout = Checkout(pr, work)
+    checkout = Checkout(pr, work, (memories.get("saved") or {}).get("since"))
     if checkout.hidden:
         log("Removed AI tool settings: " + ", ".join(checkout.hidden))
     numbered, covered = number_diff(checkout.diff)
@@ -196,6 +196,11 @@ def review(args, outcome):
     # A backup may have finished this one last time. False sorts first.
     reviewer, *backups = sorted(options, key=lambda ai: not memory.finished(remembered[ai.command]))
     saved = remembered[reviewer.command]
+    if saved["hunches"] is None and not args.again:
+        old = memory.previous(saved, [ai.command for ai in options])
+        if old and follows(pr, old["head"]):
+            saved["since"] = old["head"]
+    outcome["since"] = saved["since"]
     outcome["reviewer"] = reviewer.command
     if args.reviewer or allowed:
         log(f"Reviewer: {reviewer.label}")
@@ -217,6 +222,9 @@ def review(args, outcome):
         else:
             if saved["hunches"] is not None:
                 print("Carrying on from where the last review stopped.", file=sys.stderr)
+            elif saved["since"]:
+                print(f"Reviewing only what's new since {saved['since'][:7]}. Add --again to review everything.",
+                      file=sys.stderr)
             with workspace() as work:
                 status("Fetching the change")
                 job = prepare(pr, reviewer, work, installed_dependencies(repo), log, report, status, **memories)
@@ -234,7 +242,10 @@ def review(args, outcome):
                         print(clean(f"{failed.label} couldn't review: {problem}\nTrying {reviewer.label}, your backup."),
                               file=sys.stderr, flush=True)
                         job.reviewer, outcome["reviewer"] = reviewer, reviewer.command
-                        job.saved = remembered[reviewer.command]
+                        backup = remembered[reviewer.command]
+                        if backup["since"] != saved["since"]:  # its hunches are about a different copy
+                            backup = {**memory.new(pr, reviewer.command, PROMPTS), "since": saved["since"]}
+                        job.saved = backup
     finally:
         status("")
         if job:
@@ -313,7 +324,7 @@ def forget(repo):
 
 
 def new_outcome():
-    return {"result": "failed", "message": "", "pull_request": None, "reviewer": None, "calls": 0,
+    return {"result": "failed", "message": "", "pull_request": None, "reviewer": None, "since": None, "calls": 0,
             "bugs": [], "dropped": [], "unchecked": []}
 
 

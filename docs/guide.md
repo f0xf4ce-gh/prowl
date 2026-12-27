@@ -84,7 +84,7 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 | `--repo owner/name` | Reviews a pull request in another project (needs a pull request number too) |
 | `--wrote claude`, `agy`, `codex` or `person` | Says who wrote the change, when the pull request doesn't |
 | `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only |
-| `--again` | Starts over, ignoring the saved review |
+| `--again` | Starts over and reviews the whole pull request, ignoring saved reviews |
 | `--max-calls N` | Stops after asking the AI N times. Whatever is left counts as unchecked, and running it again carries on. A hunch needs 2 or more calls to prove, so a very low limit may get nowhere |
 | `--json` | Prints one JSON object at the end, for AI agents and scripts |
 
@@ -99,7 +99,9 @@ Prowl saves each review on your computer as it goes: the suspicions, tests, resu
 - **If a review is stopped**, run it again. It carries on, and asks the AI only about what's left.
 - **If nothing has changed**, you get the same result at once, with no AI use.
 - **If something couldn't be checked**, that part is tried again.
-- **A new push, or a different AI**, gets a new review. So does an update to Prowl that changes what it asks the AI.
+- **After a new push**, Prowl reviews only what's new since the last finished review, and checks the bugs it proved before. The AI can still read the whole project.
+- **After a rebase or force push**, or if the last review didn't finish, it reviews the whole pull request.
+- **A different AI** gets a new review. So does an update to Prowl that changes what it asks the AI.
 
 To check whether the bugs proven in a pull request are fixed:
 
@@ -133,6 +135,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `result` | `bugs`, `nothing_proven`, `incomplete`, `failed` or `stopped` |
 | `message` | Why it failed |
 | `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed |
+| `since` | The commit this was compared with, if it only covered what's new |
 | `calls` | How many times this run asked the AI |
 | `bugs` | Each proven bug: its ID, place, whether it was seen before and in which pull request, title, reason, test and command |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |

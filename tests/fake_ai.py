@@ -13,6 +13,7 @@ if args == ["models"]:
     sys.exit()
 prompt = args[args.index("-p") + 1] if name == "agy" else sys.stdin.read()
 seen = {"tool": name, "args": args, "prompt": prompt,
+        "changes": open("changes.txt").read() if os.path.exists("changes.txt") else "",
         "links": [f for d, ds, fs in os.walk(".") for f in ds + fs if os.path.islink(os.path.join(d, f))],
         "files": sorted(os.path.relpath(os.path.join(d, f)) for d, _, fs in os.walk(".") for f in fs)}
 with open(os.environ["FAKE_LOG"], "a") as log:
