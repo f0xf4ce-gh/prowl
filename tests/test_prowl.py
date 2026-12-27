@@ -455,6 +455,78 @@ class WholeReview(unittest.TestCase):
             os.symlink(*link)
         return base, self.commit(after or {"shop.py": AFTER}, message)
 
+    def push(self, files, number=1):
+        """Add a commit to the pull request, or start another one from it."""
+        head = self.commit(files, "more")
+        self.git("update-ref", f"refs/pull/{number}/head", head)
+        self.commits = self.commits[0], head
+
+    def recheck(self):
+        env = {"FAKE_GH": os.path.join(self.root, "FAKE_GH"), "PATH": self.bin + os.pathsep + os.environ["PATH"]}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            code = cli.main(["recheck", "1", "--repo", "me/shop"])
+        return code, out.getvalue()
+
+    def set_head(self):
+        with open(os.path.join(self.root, "FAKE_GH")) as file:
+            data = json.load(file)
+        data["head"]["sha"] = self.commits[1]
+        with open(os.path.join(self.root, "FAKE_GH"), "w") as file:
+            json.dump(data, file)
+
+    def test_recheck_tells_fixed_from_still_there_from_unknown(self):
+        self.review()
+        for text, code, says in ((AFTER + "# more\n", 1, "Still there"), (BEFORE + "# more\n", 0, "Fixed"),
+                                 ("broken(\n", 2, "Can't tell")):
+            with self.subTest(says):
+                self.push({"shop.py": text})
+                self.set_head()
+                got, out = self.recheck()
+                self.assertEqual((got, out.startswith(says)), (code, True), out)
+
+    def test_a_new_push_is_told_about_a_bug_that_is_still_there(self):
+        self.review()
+        bug = self.saved()["settled"][0]["bug"]["id"]
+        self.push({"shop.py": AFTER + "# more\n"})
+        code, out, err = self.review(again=True, hunches=[])
+        self.assertEqual((code, len(self.asked)), (1, 1), err)  # one call, to look for hunches
+        self.assertIn(f"shop.py  [bug {bug}]\n  Proven before, and still there.", out)
+        self.assertEqual(self.review(again=True)[:2], (code, out))
+        self.assertEqual(self.asked, [])
+
+    def test_a_fixed_bug_is_not_reported(self):
+        self.review()
+        self.push({"shop.py": BEFORE + "# more\n"})
+        self.assertEqual(self.review(again=True, hunches=[])[:2], (0, "Nothing to report.\n"))
+
+    def test_a_bug_nobody_can_check_is_not_a_clean_review(self):
+        self.review()
+        self.push({"shop.py": "broken(\n"})
+        code, out, err = self.review(again=True, hunches=[])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("can't tell if it's fixed", err)
+
+    def test_a_bug_that_comes_back_in_another_pull_request(self):
+        self.review()
+        name, = memory.reviews("me/shop")
+        path = os.path.join(memory.folder("me/shop"), "reviews", name)
+        with open(path) as file:
+            saved = json.load(file)
+        with open(path, "w") as file:
+            json.dump({**saved, "number": 9}, file)
+        os.rename(path, path.replace(f"{os.sep}1-", f"{os.sep}9-"))
+        code, out, err = self.review(again=True, hunches=[])
+        self.assertEqual((code, len(self.asked)), (1, 1), err)
+        self.assertIn("First proven in pull request 9. This change brings it back.", out)
+        # The bug is in the older code too, so this change isn't to blame.
+        self.commits = self.commits[1], self.commit({"shop.py": AFTER + "# more\n"}, "more")
+        self.git("update-ref", "refs/pull/1/head", self.commits[1])
+        for name in memory.reviews("me/shop"):
+            if name.startswith("1-"):
+                os.remove(os.path.join(memory.folder("me/shop"), "reviews", name))
+        self.assertEqual(self.review(again=True, hunches=[])[:2], (0, "Nothing to report.\n"))
+
     def review(self, hunches=(HUNCH,), proof=PROOF, verdict=PROVEN, same=False, before=None, after=None,
                message=CLAUDE_SIGNED, link=None, args=(), again=False):
         if not again:

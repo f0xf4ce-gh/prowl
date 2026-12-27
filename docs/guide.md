@@ -101,6 +101,16 @@ Prowl saves each review on your computer as it goes: the suspicions, tests, resu
 - **If something couldn't be checked**, that part is tried again.
 - **A new push, or a different AI**, gets a new review. So does an update to Prowl that changes what it asks the AI.
 
+To check whether the bugs proven in a pull request are fixed:
+
+```bash
+prowl recheck 42
+```
+
+It runs their saved tests on the newest code and says "Fixed", "Still there" or "Can't tell" for each. It uses no AI. The exit code is `0` if all are fixed, `1` if any is still there, and `2` if it can't tell.
+
+`prowl pr` does this too. It reports a bug from an earlier look at the same pull request if it's still there, and one from another pull request if this change brings it back. If it can't tell, the review is incomplete. `--again` skips the earlier bugs of the same pull request.
+
 To delete everything saved about the project you're in, or one you name with `--repo`:
 
 ```bash
@@ -124,7 +134,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `message` | Why it failed |
 | `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed |
 | `calls` | How many times this run asked the AI |
-| `bugs` | Each proven bug: its ID, place, title, reason, test and command |
+| `bugs` | Each proven bug: its ID, place, whether it was seen before and in which pull request, title, reason, test and command |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |
 | `unchecked` | Hunches that couldn't be tested, and why |
 

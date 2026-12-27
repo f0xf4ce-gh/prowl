@@ -28,7 +28,7 @@ def path(review):
 def new(pr, reviewer, prompts):
     """A review with nothing in it yet. `hunches` is None until the AI has listed them."""
     return {"format": FORMAT, "repo": pr.repo, "number": pr.number, "base": pr.base, "head": pr.head,
-            "reviewer": reviewer, "prompts": prompts, "calls": 0, "hunches": None, "settled": []}
+            "reviewer": reviewer, "prompts": prompts, "calls": 0, "hunches": None, "settled": [], "earlier": None}
 
 
 def load(review):
@@ -44,7 +44,8 @@ def load(review):
 
 def finished(review):
     """Every hunch was settled. One that couldn't be checked is always worth another try."""
-    return review["hunches"] is not None and \
+    return review["hunches"] is not None and review["earlier"] is not None and \
+        all(check["result"] != "unchecked" for check in review["earlier"]) and \
         sum(settled["result"] != "unchecked" for settled in review["settled"]) == len(review["hunches"])
 
 
@@ -69,6 +70,24 @@ def reviews(repo):
         return sorted(name for name in os.listdir(os.path.join(folder(repo), "reviews")) if name.endswith(".json"))
     except FileNotFoundError:
         return []
+
+
+def bugs(repo):
+    """Every bug proven in a project, newest review first, each with the review it came from."""
+    home = os.path.join(folder(repo), "reviews")
+    seen = set()
+    for name in sorted(reviews(repo), key=lambda name: os.path.getmtime(os.path.join(home, name)), reverse=True):
+        try:
+            with open(os.path.join(home, name), encoding="utf-8") as file:
+                review = json.load(file)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(review, dict) or review.get("format") != FORMAT:
+            continue
+        for bug in [settled["bug"] for settled in review["settled"]]:
+            if bug and bug["id"] not in seen:
+                seen.add(bug["id"])
+                yield review, bug
 
 
 def forget(repo):

@@ -11,7 +11,7 @@ import tempfile
 from . import NAME, ReviewError, __version__, agents, memory, sandbox
 from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, number_diff, run
 from .doctor import doctor, use
-from .review import PROMPTS, LimitReached, Review
+from .review import PROMPTS, LimitReached, Review, recheck, still_there
 
 NOTHING, FOUND, FAILED = 0, 1, 2
 FOR_AGENTS = f"""for AI agents:
@@ -30,7 +30,8 @@ FOR_AGENTS = f"""for AI agents:
 
 exit codes: 0 nothing proven, 1 bugs, 2 failed or incomplete, 130 stopped"""
 PROJECT_FILES = ("package.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
-BUG_FIELDS = ("id", "file", "side", "line", "title", "reason", "test_path", "test_code", "command", "passed_before")
+BUG_FIELDS = ("id", "file", "side", "line", "title", "reason", "test_path", "test_code", "command", "passed_before",
+              "number")
 # Antigravity and Codex can read the shared temporary folders, so we deny those and work
 # elsewhere. Codex gives up without trying if the copy sits inside a folder it's told is denied.
 WORK_PARENT = os.path.expanduser("~/Library/Caches" if sys.platform == "darwin" else "~/.cache")
@@ -45,11 +46,19 @@ def indent(text, by="    "):
     return "\n".join(by + line if line else "" for line in clean(text).strip("\n").split("\n"))
 
 
-def show(finding):
+def show(finding, number=None):
+    """`number` is the pull request being reviewed. The bug may come from an earlier look at it, or another one."""
+    if finding["seen_before"]:
+        where = f"{finding['file']}  [bug {finding['id']}]"
+        origin = "Proven before, and still there." if finding["number"] == number else \
+            f"First proven in pull request {finding['number']}. This change brings it back."
+    else:
+        where, origin = f"{finding['side']}{finding['line']} {finding['file']}  [bug {finding['id']}]", ""
     before = "It passes on the code before this change." if finding["passed_before"] else \
         "It doesn't apply to the code before this change."
     return "\n".join([
-        clean(f"{finding['side']}{finding['line']} {finding['file']}  [bug {finding['id']}]"),
+        clean(where),
+        *([f"  {origin}"] if origin else []),
         indent(finding["title"], "  "),
         indent(finding["reason"], "  "),
         "",
@@ -126,7 +135,7 @@ def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: N
     if checkout.hidden:
         log("Removed AI tool settings: " + ", ".join(checkout.hidden))
     numbered, covered = number_diff(checkout.diff)
-    if not covered:
+    if not covered and not memories.get("known"):
         return None
     job = Review(reviewer, checkout, covered, pr.title, dependencies, log, report, status, **memories)
     with open(os.path.join(work, "changes.txt"), "w", encoding="utf-8") as file:
@@ -157,10 +166,11 @@ def review(args, outcome):
             print("\r\x1b[K" + text, end="", file=sys.stderr, flush=True)
 
     def report(finding):
-        outcome["bugs"].append({key: finding[key] for key in BUG_FIELDS})
+        finding = {"number": number, "seen_before": False, **finding}
+        outcome["bugs"].append({key: finding[key] for key in BUG_FIELDS + ("seen_before",)})
         if not args.json:
             status("")
-            print(show(finding) + "\n", flush=True)
+            print(show(finding, number) + "\n", flush=True)
 
     def save(saved):
         """Forgetting a review is better than stopping one."""
@@ -194,7 +204,10 @@ def review(args, outcome):
         print(f"Reviewing with {reviewer.label}.{own} Choose who reviews with `{NAME} use`.", file=sys.stderr)
 
     job = None
-    memories = {"saved": saved, "save": save, "limit": args.max_calls}
+    known = [{**bug, "number": bug.get("number", review["number"]), "seen_before": True}
+             for review, bug in memory.bugs(repo)
+             if review["number"] != number or (review["head"] != pr.head and not args.again)]
+    memories = {"saved": saved, "save": save, "limit": args.max_calls, "known": known}
     try:
         if memory.finished(saved):
             print("Nothing has changed since the last review, so this is its result. "
@@ -255,6 +268,26 @@ def review(args, outcome):
     if not findings and not args.json:
         print("Nothing to report.")
     return FOUND if findings else NOTHING
+
+
+def recheck_command(args):
+    """Is each bug proven in this pull request fixed? Asks no AI."""
+    sandbox.require()
+    repo, number = which_pr(args.number, args.repo)
+    known = [bug for review, bug in memory.bugs(repo) if review["number"] == number]
+    if not known:
+        print(f"No bugs are saved for pull request {number} in {repo}.")
+        return NOTHING
+    with workspace() as work:
+        checkout = Checkout(PullRequest(repo, number), work)
+        dependencies = installed_dependencies(repo)
+        checks = recheck(known, lambda bug: still_there(bug, checkout, dependencies))
+    for check in checks:
+        says = {"fixed": "Fixed", "still there": "Still there", "unchecked": "Can't tell"}[check["result"]]
+        why = f" ({check['why']})" if check["why"] else ""
+        print(clean(f"{says:<13}[bug {check['bug']['id']}] {check['bug']['file']}: {check['bug']['title']}{why}"))
+    results = {check["result"] for check in checks}
+    return FOUND if "still there" in results else FAILED if "unchecked" in results else NOTHING
 
 
 def forget(repo):
@@ -329,6 +362,11 @@ def main(argv=None):
                         help=f"{', '.join(agents.TOOLS)}, or several with backups after the first. "
                              f"`auto` lets {NAME} pick")
     choice.add_argument("--here", action="store_true", help="only for the project you're in")
+    again = commands.add_parser("recheck", help="check whether the bugs proven in a pull request are fixed",
+                                description="Run the saved tests of proven bugs on the newest code. Uses no AI.",
+                                epilog="exit codes: 0 all fixed, 1 a bug is still there, 2 can't tell")
+    again.add_argument("number", nargs="?", help="its number or link; default: the branch you're on")
+    again.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     lose = commands.add_parser("forget", help="delete the reviews saved for a project")
     lose.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     commands.add_parser("doctor", help="check that everything is set up")
@@ -346,11 +384,13 @@ def main(argv=None):
         if args.what == "use":
             use(args.ai, args.here)
             return NOTHING
+        if args.what == "recheck":
+            return recheck_command(args)
         if args.what == "forget":
             return forget(args.repo)
         return review(args, new_outcome())
     except ReviewError as problem:
-        print(clean(f"Couldn't review: {problem}" if args.what == "pr" else str(problem)), file=sys.stderr)
+        print(clean(f"Couldn't review: {problem}" if args.what in ("pr", "recheck") else str(problem)), file=sys.stderr)
         return FAILED
     except KeyboardInterrupt:
         print("Stopped before the review finished. Any bug shown above is proven.", file=sys.stderr)

@@ -13,6 +13,7 @@ from .checkout import INSTALLED_DEPENDENCIES
 MAX_HUNCHES = 8
 ATTEMPTS = 2
 AT_ONCE = 3  # hunches tested side by side
+MAX_RETURNING = 10  # tests of bugs from other pull requests, run again each time
 
 TEXT = {"type": "string"}
 
@@ -160,14 +161,43 @@ def shows_bug(marker, code, output):
     return code not in (0, None) and printed is not None
 
 
+def still_there(bug, checkout, dependencies):
+    """Whether a proven bug's own test still shows it: (`fixed`, `still there` or `unchecked`, why)."""
+    try:
+        code, output = sandbox.run_test(checkout.project, bug["test_path"], bug["test_code"], bug["command"],
+                                        checkout.work, dependencies)
+    except ReviewError as problem:
+        return "unchecked", str(problem)
+    if shows_bug(bug["marker"], code, output):
+        return "still there", None
+    if code == 0:
+        return "fixed", None
+    return "unchecked", "its test ran out of time" if code is None else f"its test broke, with exit code {code}"
+
+
+def recheck(bugs, look):
+    """Check several bugs side by side, in order. `look` returns a result and why."""
+    pool = ThreadPoolExecutor(AT_ONCE)
+    try:
+        return [{"bug": bug, "result": result, "why": why}
+                for bug, (result, why) in zip(bugs, pool.map(look, bugs))]
+    except BaseException:
+        processes.stop_all()
+        raise
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 class LimitReached(ReviewError):
     """The person's limit on AI calls, so another AI mustn't be tried."""
 
 
 class Review:
     def __init__(self, reviewer, checkout, covered, title, dependencies, log, report,
-                 status=lambda text: None, saved=None, save=lambda saved: None, limit=None):
-        self.saved = saved or {"calls": 0, "hunches": None, "settled": []}
+                 status=lambda text: None, saved=None, save=lambda saved: None, limit=None,
+                 known=()):
+        self.saved = saved or {"calls": 0, "hunches": None, "settled": [], "earlier": None}
+        self.known = known
         self.save, self.limit = save, limit
         self.calls, self.counting = 0, threading.Lock()
         self.reviewer, self.checkout, self.covered = reviewer, checkout, covered
@@ -213,6 +243,7 @@ class Review:
 
     def run(self):
         hunches, findings = self.find(), []
+        self.look_back(findings)
         # One that couldn't be checked gets another try.
         settled = self.saved["settled"] = [s for s in self.saved["settled"] if s["result"] != "unchecked"]
         for earlier in settled:
@@ -243,6 +274,35 @@ class Review:
         finally:
             pool.shutdown(cancel_futures=True)
         return findings
+
+    def look_back(self, findings):
+        """Run the saved tests of bugs proven before. They're already proven, so this asks no AI."""
+        earlier = self.saved["earlier"]
+        if earlier is None or any(check["result"] == "unchecked" for check in earlier):
+            self.status("Checking bugs proven before")
+            changed = {file for file, _, _ in self.covered}
+            own = [bug for bug in self.known if bug["number"] == self.saved.get("number")]
+            others = [bug for bug in self.known if bug not in own and bug["file"] in changed]
+            earlier = self.saved["earlier"] = recheck(own + others[:MAX_RETURNING], self.look_again)
+            self.save(self.saved)
+        for check in earlier:
+            bug, label = check["bug"], f"[bug {check['bug']['id']}] {check['bug']['title']}"
+            self.log(f"{label}\n  {check['result']}" + (f": {check['why']}" if check["why"] else ""))
+            if check["result"] == "still there":
+                findings.append(bug)
+                self.report(bug)
+            elif check["result"] == "unchecked":
+                self.unchecked.append(f"{label} (can't tell if it's fixed: {check['why']})")
+
+    def look_again(self, bug):
+        result, why = still_there(bug, self.checkout, self.dependencies)
+        if bug["number"] == self.saved.get("number"):
+            return result, why
+        # One from another pull request only matters if this change brought it back.
+        if result == "still there":
+            code, _ = self.run_test(self.checkout.before, bug)
+            return (result, why) if code == 0 else ("not new", None)
+        return ("not new", why) if result == "unchecked" else (result, why)
 
     def settle(self, settled, findings):
         """Tell the person how a hunch ended."""
@@ -328,7 +388,7 @@ class Review:
                            VERDICT)
         if not verdict["proven"]:
             return None, verdict["reason"]
-        return {**hunch, **proof, "passed_before": code == 0, "output": output[-6000:]}, None
+        return {**hunch, **proof, "passed_before": code == 0, "marker": marker, "output": output[-6000:]}, None
 
     def run_test(self, source, proof):
         return sandbox.run_test(source, proof["test_path"], proof["test_code"], proof["command"],
