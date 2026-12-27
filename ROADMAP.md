@@ -5,7 +5,7 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 **Works today**
 - Reviews a GitHub pull request from your terminal, using the AI tools you already have
 - Reports a bug only when a failing test proves it
-- Remembers which AI you want
+- Remembers which AI you want, and gives AI agents a result they can read
 
 **Next: remember**
 - Pick up a stopped review where it left off

@@ -510,6 +510,28 @@ class WholeReview(unittest.TestCase):
             code, _, err = self.review(args=["--reviewer", "codex"])
         self.assertEqual((code, self.asked), (2, []), err)
 
+    def json_review(self, **options):
+        code, out, err = self.review(args=["--json"], **options)
+        return code, json.loads(out), err
+
+    def test_json_describes_every_ending(self):
+        code, seen, err = self.json_review()
+        self.assertEqual((code, seen["result"], seen["reviewer"]), (1, "bugs", "agy"))
+        self.assertEqual((seen["bugs"][0]["file"], seen["bugs"][0]["line"]), ("shop.py", 2))
+        self.assertIn("Checking 1 of 1", err)
+
+        code, seen, _ = self.json_review(proof={**PROOF, "real": False})
+        self.assertEqual((code, seen["result"], len(seen["dropped"])), (0, "nothing_proven", 1))
+
+        code, seen, _ = self.json_review(proof={**PROOF, "test_code": "import nope"})
+        self.assertEqual((code, seen["result"], len(seen["unchecked"])), (2, "incomplete", 1))
+
+        for broken, result, code in ((ReviewError("limit reached"), "failed", 2), (ValueError("x"), "failed", 2),
+                                     (KeyboardInterrupt(), "stopped", 130)):
+            with self.subTest(result), mock.patch.object(agents.Antigravity, "ask", side_effect=broken):
+                got, seen, _ = self.json_review()
+                self.assertEqual((got, seen["result"], seen["bugs"]), (code, result, []))
+
     def assert_quiet(self, dropped=True, **options):
         code, out, err = self.review(args=["--verbose"], **options)
         self.assertEqual((code, out), (0, "Nothing to report.\n"), err)
@@ -521,6 +543,11 @@ class WholeReview(unittest.TestCase):
     def test_a_quiet_review_prints_one_line(self):
         self.choose("claude")
         self.assertEqual(self.review(hunches=[]), (0, "Nothing to report.\n", ""))
+
+    def test_says_how_many_hunches_were_dropped(self):
+        _, out, err = self.review(proof={**PROOF, "real": False})
+        self.assertEqual(out, "Nothing to report.\n")
+        self.assertIn("1 unproven hunch dropped.", err)
 
     def test_quiet_when_disproven(self):
         self.assert_quiet(proof={**PROOF, "real": False})

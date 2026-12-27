@@ -58,7 +58,7 @@ Then go to one of your projects and review a pull request:
 prowl pr 42
 ```
 
-[The guide](docs/guide.md) covers choosing an AI, options, updating, fixing problems, how it works and safety.
+AI agents and scripts can add `--json`. [The guide](docs/guide.md) covers choosing an AI, agents, options, updating, fixing problems, how it works and safety.
 
 ## Limits
 

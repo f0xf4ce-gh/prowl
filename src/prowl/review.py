@@ -162,7 +162,7 @@ class Review:
         self.title, self.dependencies = title, dependencies
         self.log, self.report, self.status = log, report, status
         self.receipt = secrets.token_hex(6)
-        self.dropped = 0
+        self.dropped = []
         self.unchecked = []
 
     def ask(self, prompt, schema):
@@ -204,7 +204,7 @@ class Review:
                 elif problem:
                     self.unchecked.append(f"{label} ({problem})")
                 else:
-                    self.dropped += 1
+                    self.dropped.append(f"{label} ({why})")
                 self.status(f"Checking {done} of {len(hunches)}")
         except BaseException:
             processes.stop_all()
