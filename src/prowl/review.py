@@ -132,7 +132,10 @@ def installed_commands(dependencies):
         text.append(f"The project's packages are installed in `{place}`."
                     + ("" if place.endswith("node_modules") else
                        f" To use them, run Python as `{place}/bin/python`."))
-    if not dependencies:
+    if dependencies:
+        text.append("Installed packages are read-only, caches inside them included. "
+                    "Write any build output to a new file elsewhere in project/.")
+    else:
         text.append("The project's own packages aren't installed, so avoid needing them if you can.")
     return " ".join(text)
 

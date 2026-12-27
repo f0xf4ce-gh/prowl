@@ -488,6 +488,8 @@ class Sandbox(unittest.TestCase):
             return sandbox.run_test(self.source, path, code, f"python3 {path}", self.work, {"node_modules": real})
 
         self.assertIn("run Python as `.venv/bin/python`", installed_commands({".venv": real}))
+        self.assertIn("read-only", installed_commands({"node_modules": real}))
+        self.assertNotIn("read-only", installed_commands({}))
         self.assertEqual(run("t.py", "import sys\nsys.path.insert(0, 'node_modules')\n"
                                      "import fake\nprint(fake.where)"), (0, "installed\n"))
         for path in ("node_modules/fake.py", "node_modules/new/x.py", "Node_Modules/x.py",
