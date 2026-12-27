@@ -8,7 +8,7 @@ You need:
 - a Mac, or Linux with `bwrap` (bubblewrap) installed
 - Python 3.9 or newer (no Python packages to install)
 - [`gh`](https://cli.github.com), signed in (`gh auth login`)
-- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex`, signed in. Two is better, so that one can review the other's code.
+- at least one of `claude`, `agy` (Gemini, through Antigravity) or `codex`, signed in
 
 Install it with [Homebrew](https://brew.sh), which also brings Python, `gh` and `bwrap` if you need them:
 
@@ -36,6 +36,30 @@ Check your setup at any time. This doesn't ask an AI anything, so it uses none o
 prowl doctor
 ```
 
+`doctor` can see that an AI is signed in, but not which plan you pay for. So choose who reviews.
+
+### Choose which AI reviews
+
+Do this once. It covers every project, and there's nothing to set up in each one:
+
+```bash
+prowl use claude
+```
+
+| Command | What it does |
+|---|---|
+| `prowl use claude` | Claude reviews everything, including code it wrote |
+| `prowl use claude agy` | Claude reviews. If it fails before it has read the change, Gemini takes over |
+| `prowl use agy --here` | Uses Gemini in this project only |
+| `prowl use` | Shows your choice |
+| `prowl use auto` | Forgets your choice (add `--here` for this project's) |
+
+Once you've chosen, Prowl never uses or suggests another AI unless you name one with `--reviewer`. If you haven't, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
+
+Prowl only runs when you, or something you set up, runs it. There's no list of projects to manage.
+
+### Update or uninstall
+
 To update or uninstall it, use the tool you installed it with:
 
 | | Update | Uninstall |
@@ -59,7 +83,7 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 | `-v`, `--verbose` | Shows each hunch, failing test output and why hunches were dropped |
 | `--repo owner/name` | Reviews a pull request in another project (needs a pull request number too) |
 | `--wrote claude`, `agy`, `codex` or `person` | Says who wrote the change, when the pull request doesn't |
-| `--reviewer claude`, `agy` or `codex` | Chooses the reviewer |
+| `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only |
 
 `prowl --version` prints the version.
 
@@ -75,13 +99,13 @@ Start with `prowl doctor`, which checks the sandbox, GitHub and each AI tool.
 | "You're not in a project" | Go to your project's folder, or give the pull request's full link |
 | "This branch has no pull request" | Add a number, like `prowl pr 42` |
 | "This review is incomplete", with something that isn't installed | Install your project's packages in your own copy, then run Prowl from there |
-| An AI failed, or you've reached its limit | Try another one, like `--reviewer agy` |
+| An AI failed, or you've reached its limit | Try another one, like `--reviewer agy`, or add a backup with `prowl use claude agy` |
 | "The sandbox can't run tests here" on Ubuntu | Ubuntu may be blocking `bwrap`. Its AppArmor settings control this |
 
 ## How it works
 
 1. It copies the pull request, and the code it started from (at the merge base), into a temporary folder under `~/Library/Caches` on a Mac or `~/.cache` on Linux, with no `.git` folder. Every line in the diff gets an `L` (before) or `R` (after) label.
-2. It looks for an AI's signature in the commits, pull request description and branch name, and picks a different installed AI if there is one (preferring `claude`, then `agy`, then `codex`). An AI can review its own code, but Prowl warns that a different one is recommended.
+2. It uses the AI you chose with `prowl use` or `--reviewer`. If you haven't chosen, it looks for an AI's signature in the commits, pull request description and branch name, and picks a different installed AI if there is one (preferring `claude`, then `agy`, then `codex`).
 3. The reviewer reads the diff and both copies of the project, and lists up to eight hunches. Each hunch must point at a line in the diff. Every file-reading call must copy back a random receipt code from the diff file, so a reviewer that never opened the files cannot pass as clean.
 4. For each hunch, three at a time, a fresh session tries to disprove it first. If it still looks real, the reviewer writes a small new test file and a command that prints a random marker and fails when the bug happens. Prowl runs the test in a sandbox, giving the reviewer a second try if the test itself didn't show the bug.
 5. If the test shows the bug on the new code, Prowl runs the same test on the older code. If the bug was already there, or the test runs out of time on the older code, the hunch is dropped.

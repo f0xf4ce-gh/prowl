@@ -36,6 +36,13 @@ PROVEN = {"proven": True, "reason": "It fails on the real code."}
 CLAUDE_SIGNED = "Change total\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
 
 
+def use_empty_git_settings(test, folder):
+    """The person's own choice of AI mustn't change the tests, and the tests mustn't change it."""
+    patch = mock.patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.path.join(folder, "settings"), GIT_CONFIG_NOSYSTEM="1")
+    patch.start()
+    test.addCleanup(patch.stop)
+
+
 class Diff(unittest.TestCase):
     def test_labels_both_sides(self):
         text, covered = number_diff(
@@ -139,6 +146,8 @@ class Setup(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home)
         self.bin = os.path.join(self.home, "tools")
         os.mkdir(self.bin)
+        os.symlink(shutil.which("git"), os.path.join(self.bin, "git"))
+        use_empty_git_settings(self, self.home)
 
     def fake(self, name, code=0):
         path = os.path.join(self.bin, name)
@@ -159,10 +168,57 @@ class Setup(unittest.TestCase):
         self.fake("agy", code=1)
         code, out = self.doctor()
         self.assertEqual(code, 0, out)
-        self.assertIn("ok  Claude", out)
+        self.assertIn("ok  Claude (claude): signed in", out)
         self.assertIn("no  Gemini, through Antigravity (agy): couldn't confirm", out)
-        self.assertIn("a second lets one review", out)
+        self.assertIn("prowl use claude", out)
         self.assertNotIn("me@example.com", out)
+
+    def use(self, *args, cwd=None):
+        out, err, back = io.StringIO(), io.StringIO(), os.getcwd()
+        os.chdir(cwd or self.home)
+        try:
+            with mock.patch.dict(os.environ, PATH=self.bin), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                return cli.main(["use", *args]), out.getvalue() + err.getvalue()
+        finally:
+            os.chdir(back)
+
+    def test_remembers_the_choice_everywhere_or_in_one_project(self):
+        for name in ("gh", "claude", "agy"):
+            self.fake(name)
+        project = os.path.join(self.home, "project")
+        subprocess.check_call(["git", "init", "-q", project])
+        self.assertIn("No AI chosen", self.use()[1])
+        self.assertEqual(self.use("claude", "agy"), (0, "Reviews here use Claude, then Gemini, through Antigravity.\n"))
+        self.assertEqual(self.use("agy", "--here", cwd=project)[0], 0)
+        self.assertIn("use Gemini", self.use(cwd=project)[1])
+        self.assertIn("use Claude", self.use()[1])
+        self.assertEqual(self.use("claude", "--here")[0], 2)  # not in a project
+        self.assertEqual(self.use("auto", "--here", cwd=project)[0], 0)
+        self.assertIn("use Claude", self.use(cwd=project)[1])
+        self.assertIn("No AI chosen", self.use("auto")[1])
+        self.assertEqual(self.use("auto")[0], 0)
+
+    def test_refuses_an_ai_it_cannot_use(self):
+        self.fake("claude")
+        self.use("claude")
+        for bad in ("codex", "gpt"):
+            with self.subTest(bad):
+                self.assertEqual(self.use(bad)[0], 2)
+                self.assertIn("use Claude", self.use()[1])
+
+    def test_doctor_only_checks_the_ais_you_chose(self):
+        for name in ("gh", "claude", "codex"):
+            self.fake(name)
+        self.use("claude")
+        code, out = self.doctor()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Codex", out)
+
+    def test_an_unreadable_choice_is_not_ignored(self):
+        subprocess.check_call(["git", "config", "--global", "prowl.reviewer", "gpt"])
+        with self.assertRaisesRegex(ReviewError, "prowl use"):
+            agents.chosen()
 
     def test_not_ready_without_github_or_an_ai(self):
         self.fake("claude")
@@ -350,6 +406,7 @@ class WholeReview(unittest.TestCase):
             shutil.copy(os.path.join(HERE, fake), os.path.join(self.bin, name))
         self.repo = os.path.join(self.root, "repo")
         os.mkdir(self.repo)
+        use_empty_git_settings(self, self.root)
         self.git("init", "-q")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
 
@@ -420,10 +477,38 @@ class WholeReview(unittest.TestCase):
             self.assertTrue(any('inherit="none"' in arg for arg in entry["args"]))
             self.assertNotIn("--sandbox", entry["args"])  # it would override the profile
 
-    def test_recommends_another_ai_for_its_own_code(self):
-        code, _, err = self.review(args=["--reviewer", "claude"])
+    def choose(self, *keys):
+        subprocess.check_call(["git", "config", "--global", "prowl.reviewer", " ".join(keys)])
+
+    def test_uses_the_chosen_ai_without_comment(self):
+        self.choose("claude")
+        code, _, err = self.review()
+        self.assertEqual((code, err), (1, ""))  # Claude wrote it too, and the person knows
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
+
+    def test_never_suggests_an_ai_that_was_not_chosen(self):
+        self.choose("claude")
+        broken = mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached"))
+        for options, when in (({"proof": "fail"}, contextlib.nullcontext()), ({}, broken)):
+            with when:
+                code, _, err = self.review(**options)
+            self.assertEqual(code, 2)
+            self.assertIn("No other AI is chosen", err)
+            self.assertNotIn("--reviewer", err)
+
+    def test_a_chosen_backup_takes_over_when_the_first_cannot_start(self):
+        self.choose("claude", "agy")
+        with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached")):
+            code, _, err = self.review()
         self.assertEqual(code, 1, err)
-        self.assertIn("Claude is reviewing its own code. A different AI is recommended.", err)
+        self.assertIn("limit reached\nTrying Gemini", err)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"agy"})
+
+    def test_reviewer_option_beats_the_choice_and_has_no_backup(self):
+        self.choose("claude", "agy")
+        with mock.patch.object(agents.Codex, "ask", side_effect=ReviewError("limit reached")):
+            code, _, err = self.review(args=["--reviewer", "codex"])
+        self.assertEqual((code, self.asked), (2, []), err)
 
     def assert_quiet(self, dropped=True, **options):
         code, out, err = self.review(args=["--verbose"], **options)
@@ -434,7 +519,8 @@ class WholeReview(unittest.TestCase):
         self.assert_quiet(hunches=[], dropped=False)
 
     def test_a_quiet_review_prints_one_line(self):
-        self.assertEqual(self.review(proof={**PROOF, "real": False}), (0, "Nothing to report.\n", ""))
+        self.choose("claude")
+        self.assertEqual(self.review(hunches=[]), (0, "Nothing to report.\n", ""))
 
     def test_quiet_when_disproven(self):
         self.assert_quiet(proof={**PROOF, "real": False})

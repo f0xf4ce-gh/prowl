@@ -9,7 +9,7 @@ import tempfile
 
 from . import NAME, ReviewError, __version__, agents, sandbox
 from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, number_diff, run
-from .doctor import doctor
+from .doctor import doctor, use
 from .review import Review
 
 NOTHING, FOUND, FAILED = 0, 1, 2
@@ -117,6 +117,14 @@ def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: N
     return job
 
 
+def another_ai(command, allowed):
+    """What to try when an AI couldn't finish. Never suggests one the person didn't choose."""
+    other = agents.other_than(command, allowed)
+    if other:
+        return f"To try another AI, add --reviewer {other}."
+    return f"No other AI is chosen to review. `{NAME} use` changes that." if allowed else ""
+
+
 def review(args):
     def log(message):
         if args.verbose:
@@ -135,24 +143,32 @@ def review(args):
     repo, number = which_pr(args.number, args.repo)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         raise ReviewError("--repo needs the form owner/name.")
+    allowed = agents.chosen()
     pr = PullRequest(repo, number)
     wrote = {args.wrote} - {"person"} if args.wrote else agents.authors(pr)
-    reviewer = agents.pick(wrote, args.reviewer)
-    if reviewer.command in wrote:
-        print(f"{reviewer.label} is reviewing its own code. A different AI is recommended.",
-              file=sys.stderr)
-    log(f"Reviewer: {reviewer.label}")
+    reviewer, *backups = agents.candidates(wrote, args.reviewer, allowed)
+    if args.reviewer or allowed:
+        log(f"Reviewer: {reviewer.label}")
+    else:
+        own = " It wrote this change too, but no other AI is installed." if reviewer.command in wrote else ""
+        print(f"Reviewing with {reviewer.label}.{own} Choose who reviews with `{NAME} use`.", file=sys.stderr)
 
     try:
         with workspace() as work:
             status("Fetching the change")
             job = prepare(pr, reviewer, work, installed_dependencies(repo), log, report, status)
-            try:
-                findings = job.run() if job else []
-            except ReviewError as problem:
-                other = agents.other_than(reviewer.command)
-                hint = f"\nTo try another AI, add --reviewer {other}." if other else ""
-                raise ReviewError(f"{problem}{hint}")
+            while job:
+                try:
+                    findings = job.run()
+                    break
+                except ReviewError as problem:  # It couldn't read the change, so nothing was reported yet.
+                    if not backups:
+                        raise ReviewError(f"{problem}\n{another_ai(reviewer.command, allowed)}".strip())
+                    status("")
+                    failed, reviewer = reviewer, backups.pop(0)
+                    print(clean(f"{failed.label} couldn't review: {problem}\nTrying {reviewer.label}, your backup."),
+                          file=sys.stderr, flush=True)
+                    job.reviewer = reviewer
     finally:
         status("")
     if not job:
@@ -168,9 +184,9 @@ def review(args):
         if any("isn't installed" in item for item in job.unchecked):
             print("Install the project's packages in your copy of it, then run this from there.",
                   file=sys.stderr)
-        other = agents.other_than(reviewer.command)
-        if other:
-            print(f"To try another AI, add --reviewer {other}.", file=sys.stderr)
+        hint = another_ai(reviewer.command, allowed)
+        if hint:
+            print(hint, file=sys.stderr)
         return FAILED
     if not findings:
         print("Nothing to report.")
@@ -189,19 +205,28 @@ def main(argv=None):
     pr.add_argument("--reviewer", choices=list(agents.TOOLS), help="which AI reviews")
     pr.add_argument("--wrote", choices=list(agents.TOOLS) + ["person"], help="who wrote the change")
     pr.add_argument("-v", "--verbose", action="store_true", help="show each hunch and why it was dropped")
+    choice = commands.add_parser("use", help="choose which AI reviews, once",
+                                 description="Choose which AI reviews. With nothing, shows your choice.")
+    choice.add_argument("ai", nargs="*", metavar="AI",
+                        help=f"{', '.join(agents.TOOLS)}, or several with backups after the first. "
+                             f"`auto` lets {NAME} pick")
+    choice.add_argument("--here", action="store_true", help="only for the project you're in")
     commands.add_parser("doctor", help="check that everything is set up")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         parser.print_help()
         return FAILED
+    args = parser.parse_args(argv)
     try:
-        args = parser.parse_args(argv)
         if args.what == "doctor":
             return NOTHING if doctor(WORK_PARENT) else FAILED
+        if args.what == "use":
+            use(args.ai, args.here)
+            return NOTHING
         return review(args)
     except ReviewError as problem:
-        print(clean(f"Couldn't review: {problem}"), file=sys.stderr)
+        print(clean(f"Couldn't review: {problem}" if args.what == "pr" else str(problem)), file=sys.stderr)
         return FAILED
     except KeyboardInterrupt:
         print("Stopped before the review finished. Any bug shown above is proven.", file=sys.stderr)

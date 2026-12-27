@@ -3,10 +3,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
-from . import ReviewError, processes
+from . import NAME, ReviewError, processes
 
 TIMEOUT = 20 * 60
 
@@ -168,16 +169,53 @@ def authors(pr):
             if tool.signs.search(text) or pr.branch.startswith(tool.branch)}
 
 
-def other_than(command):
+def git_config(*args):
+    """Git's exit code and answer. Git already keeps settings for a person and for one project."""
+    try:
+        done = subprocess.run(["git", "config", *args], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise ReviewError("`git` isn't installed.")
+    return done.returncode, (done.stdout or done.stderr).decode("utf-8", "replace").strip()
+
+
+def chosen():
+    """The AIs the person chose with `prowl use`, in order. Empty if they haven't."""
+    code, text = git_config("--get", f"{NAME}.reviewer")
+    # Don't guess when it can't be read: the code could go to an AI the person didn't choose.
+    if code not in (0, 1) or set(text.split()) - set(TOOLS):
+        raise ReviewError(f"I can't read which AI you chose ({text[-200:]}). Run `{NAME} use` with one of: "
+                          + ", ".join(TOOLS))
+    return text.split()
+
+
+def choose(keys, here):
+    """Save the choice for every project, or only this one. No keys means forget it."""
+    where = "--local" if here else "--global"
+    if here and git_config("--local", "--list")[0]:
+        raise ReviewError("You're not in a project. Go to its folder first, or leave out --here.")
+    code, problem = git_config(where, *(["--replace-all", f"{NAME}.reviewer", " ".join(keys)] if keys
+                                        else ["--unset-all", f"{NAME}.reviewer"]))
+    if code and (keys or code != 5):  # 5 means there was nothing to forget
+        raise ReviewError(f"I couldn't save that: {problem[-300:]}")
+
+
+def other_than(command, allowed=()):
     """Another installed AI to suggest when this one couldn't finish, or None."""
-    return next((key for key in TOOLS if key != command and installed(key)), None)
+    return next((key for key in allowed or TOOLS if key != command and installed(key)), None)
+
+
+def candidates(wrote, wanted=None, allowed=()):
+    """The AIs to review with, in order. The person's own choice comes first. Otherwise it's
+    one AI, which didn't write the change if possible."""
+    options = [wanted] if wanted else list(allowed) or \
+        sorted(filter(installed, TOOLS), key=lambda key: key in wrote)
+    found = [TOOLS[key]() for key in options if installed(key)]
+    if found:
+        return found if allowed else found[:1]
+    names = " or ".join(f"`{TOOLS[key].command}`" for key in options or TOOLS)
+    raise ReviewError(f"I need an AI tool to review with. Install {names}.")
 
 
 def pick(wrote, wanted=None):
-    """The AI to review with: one that didn't write the change if possible, else any installed."""
-    options = [wanted] if wanted else sorted(filter(installed, TOOLS), key=lambda key: key in wrote)
-    for key in options:
-        if shutil.which(TOOLS[key].command):
-            return TOOLS[key]()
-    names = " or ".join(f"`{TOOLS[key].command}`" for key in options or TOOLS)
-    raise ReviewError(f"I need an AI tool to review with. Install {names}.")
+    return candidates(wrote, wanted)[0]

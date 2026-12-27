@@ -25,6 +25,35 @@ def tool(command, check, sign_in):
     return None if signed_in(check) else f"couldn't confirm you're signed in. Try `{sign_in}`"
 
 
+def names(keys):
+    return ", then ".join(agents.TOOLS[key].label for key in keys)
+
+
+def use(keys, here):
+    """Save or show which AIs may review."""
+    if keys:
+        keys = [] if keys == ["auto"] else list(dict.fromkeys(keys))
+        for key in keys:
+            if key not in agents.TOOLS:
+                raise ReviewError(f"I don't know `{key}`. Choose from: {', '.join(agents.TOOLS)}, or auto on its own.")
+            if not agents.installed(key):
+                raise ReviewError(f"`{agents.TOOLS[key].command}` isn't installed, so nothing was changed.")
+        agents.choose(keys, here)
+        for key in keys:
+            ai = agents.TOOLS[key]
+            problem = tool(ai.command, ai.status, ai.sign_in)
+            if problem:
+                print(f"{ai.label}: {problem}")
+    elif here:
+        raise ReviewError("--here needs an AI too, like `claude`.")
+    chosen = agents.chosen()
+    if chosen:
+        print(f"Reviews here use {names(chosen)}.")
+    else:
+        print(f"No AI chosen, so {NAME} picks one that didn't write the change. "
+              f"Choose with `{NAME} use claude`, or list a backup too: `{NAME} use claude agy`.")
+
+
 def sandbox_problem(work_parent):
     try:
         sandbox.require()
@@ -43,20 +72,24 @@ def sandbox_problem(work_parent):
 
 def doctor(work_parent):
     """Print what's ready and what isn't. Returns whether a review can run."""
-    def show(name, problem):
-        print(f"{'no' if problem else 'ok':<4}{name}" + (f": {problem}" if problem else ""), flush=True)
+    def show(name, problem, good=""):
+        detail = problem or good
+        print(f"{'no' if problem else 'ok':<4}{name}" + (f": {detail}" if detail else ""), flush=True)
         return not problem
 
     ready = [show("Sandbox for tests", sandbox_problem(work_parent)),
              show("GitHub (gh)", "not installed. Get it from https://cli.github.com" if not shutil.which("gh")
                   else tool("gh", ["gh", "auth", "status"], "gh auth login"))]
-    reviewers = [show(f"{ai.label} ({key})", tool(ai.command, ai.status, ai.sign_in))
-                 for key, ai in agents.TOOLS.items()]
+    chosen = agents.chosen()
+    reviewers = [show(f"{ai.label} ({key})", tool(ai.command, ai.status, ai.sign_in), "signed in")
+                 for key, ai in agents.TOOLS.items() if key in (chosen or agents.TOOLS)]
     print()
     if not all(ready) or not any(reviewers):
         print("Not ready yet. You need the sandbox, GitHub and at least one AI.")
         return False
-    if sum(reviewers) == 1:
-        print("One AI works, but a second lets one review what the other wrote.")
+    if chosen:
+        print(f"You chose {names(chosen)} to review.")
+    else:
+        print(f"I can't see which plans you pay for. Choose who reviews with `{NAME} use`, like `{NAME} use claude`.")
     print(f"Ready. Go to a project and run `{NAME} pr`, with a pull request's number or link.")
     return True
