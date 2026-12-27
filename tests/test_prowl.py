@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from prowl import ReviewError, __version__, agents, cli, memory, sandbox, watch
+from prowl import ReviewError, __version__, agents, cli, memory, post, sandbox, watch
 from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
 from prowl.review import Review, installed_commands, safe_test_path, shows_bug
 
@@ -353,6 +353,31 @@ class Watching(unittest.TestCase):
         self.assertIn("1 bug proven\n      [bug abc123] shop.py: Bad[2J", self.prowl()[1])
 
 
+class Comments(unittest.TestCase):
+    BUG = {"id": "abc123", "file": "a.py", "side": "R", "line": 2, "title": "T", "reason": "R", "test_path": "t.py",
+           "test_code": "x", "command": "python3 t.py", "passed_before": True, "number": 1, "seen_before": False}
+
+    def test_text_cannot_mention_link_or_hide(self):
+        text = post.plain("Hi @someone, see #12, GH-3, o/r#4 https://evil.example www.evil.example\n\n# Big\n"
+                          "[x](y) ![i](j) <!-- prowl:abc123 --> <img src=x> a` \x1b[2J")
+        for bad in ("@s", "#1", "#4", "://e", "www.e", "\n", "GH\\-3", "\x1b"):
+            self.assertNotIn(bad, text)
+        for mark in "[]()<>`!":
+            self.assertNotRegex(text, r"(?<!\\)" + "\\" + mark)
+
+    def test_code_in_a_sentence_stays_code_and_nothing_else_does(self):
+        self.assertTrue(post.plain("`a[1]` gives <b>").startswith("`a[1]` gives \\<b\\>"))
+        self.assertEqual(post.plain("one ` tick @x"), "one \\` tick @\u200bx")
+
+    def test_code_cannot_leave_its_block(self):
+        body = post.describe({**self.BUG, "test_code": "```\n</details>\n@someone\n````"}, 1)
+        self.assertIn("`````py\n```\n</details>\n@someone\n````\n`````", body)
+        self.assertEqual(post.describe({**self.BUG, "title": "<!-- prowl:def456 -->"}, 1).count("<!--"), 1)
+
+    def test_a_huge_test_still_fits(self):
+        self.assertLess(len(post.describe({**self.BUG, "test_code": "x" * 100_000}, 1)), 5000)
+
+
 class Guards(unittest.TestCase):
     def test_strips_tool_settings_at_any_depth(self):
         with tempfile.TemporaryDirectory() as root:
@@ -669,6 +694,62 @@ class WholeReview(unittest.TestCase):
                     [arg.replace("from prowl.cli", start) for arg in args], **options)):
             outcome = watch.review("me/shop", 1, project, 9)
         self.assertEqual((outcome["result"], outcome["calls"], len(outcome["bugs"])), ("bugs", 0, 1), outcome)
+
+    def posts(self):
+        path = os.path.join(self.root, "FAKE_GH.posts")
+        if not os.path.exists(path):
+            return []
+        with open(path) as file:
+            return [json.loads(line) for line in file]
+
+    def test_posts_each_bug_once_on_its_line(self):
+        self.review()
+        self.assertEqual(self.posts(), [])
+        code, _, err = self.review(again=True, args=["--post"])
+        self.assertEqual((code, self.asked), (1, []), err)
+        sent, = self.posts()
+        self.assertEqual((sent["path"], sent["data"]["event"], sent["data"]["commit_id"]),
+                         ("repos/me/shop/pulls/1/reviews", "COMMENT", self.commits[1]))
+        comment, = sent["data"]["comments"]
+        self.assertEqual((comment["path"], comment["side"], comment["line"]), ("shop.py", "RIGHT", 2))
+        self.assertIn("check_total.py", comment["body"])
+        _, _, err = self.review(again=True, args=["--post"])
+        self.assertEqual(len(self.posts()), 1)
+        self.assertIn("nothing new was posted", err)
+
+        # Once it's fixed, one reply and no more.
+        self.push({"shop.py": BEFORE + "# more\n"})
+        for _ in range(2):
+            self.review(again=True, hunches=[], args=["--post"])
+            self.assertEqual([post["path"] for post in self.posts()[1:]], ["repos/me/shop/pulls/1/comments/1/replies"])
+        self.assertIn(f"Fixed in {self.commits[1][:7]}", self.posts()[1]["data"]["body"])
+
+    def test_posts_nothing_when_nothing_is_proven(self):
+        for options in ({"hunches": []}, {"proof": {**PROOF, "real": False}}, {"proof": "fail"}):
+            self.review(args=["--post"], **options)
+        self.assertEqual(self.posts(), [])
+
+    def test_posts_an_earlier_bug_without_guessing_its_line(self):
+        self.review()
+        self.push({"shop.py": "# one more line\n" + AFTER})
+        self.review(again=True, hunches=[], args=["--post"])
+        sent, = self.posts()
+        self.assertEqual(sent["data"]["comments"], [])
+        self.assertIn("proven on an earlier commit", sent["data"]["body"])
+
+    def test_posts_nothing_if_the_pull_request_moved_on(self):
+        real = post.gh
+        with mock.patch.object(post, "gh", side_effect=lambda path: {**real(path), "head": {"sha": "f" * 40}}):
+            code, out, err = self.review(args=["--post"])
+        self.assertEqual((code, self.posts()), (1, []))
+        self.assertIn("changed during the review", err)
+
+    def test_someone_else_cannot_stop_a_bug_being_posted(self):
+        self.review(args=["--post"])
+        with mock.patch.object(post, "lines", return_value=[{"id": 1, "login": "them",
+                               "body": self.posts()[0]["data"]["comments"][0]["body"]}]):
+            self.review(again=True, args=["--post"])
+        self.assertEqual(len(self.posts()), 2)
 
     def test_a_fixed_bug_is_not_reported(self):
         self.review()

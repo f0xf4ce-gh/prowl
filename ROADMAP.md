@@ -6,12 +6,13 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 - Reviews a GitHub pull request from your terminal, using the AI tools you already have
 - Reports a bug only when a failing test proves it
 - Picks up a stopped review where it left off, skips work it has already done, and reviews only what's new after a push
+- Posts proven bugs as GitHub comments, when you ask
 - Checks whether a bug it found is fixed, or has come back
 - Reviews new pull requests by itself in the projects you choose, on a Mac, and shows you what it found
 - Remembers which AI you want, and gives AI agents a result they can read
 
 **Next: work on its own**
-- Post proven bugs as GitHub comments, first when you ask and then by itself
+- Comment by itself in the projects it watches
 
 **Then: learn your repo**
 - Learn from your corrections and from bugs it missed

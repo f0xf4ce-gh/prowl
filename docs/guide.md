@@ -76,7 +76,7 @@ Go to your own project, with its packages installed as usual, and give Prowl a p
 prowl pr 42
 ```
 
-Without a number, it reviews the pull request of the branch you're on. It takes from under a minute to several minutes, prints each bug as soon as it's proven, and otherwise prints "Nothing to report." It never changes your branch or files, and it never posts to GitHub.
+Without a number, it reviews the pull request of the branch you're on. It takes from under a minute to several minutes, prints each bug as soon as it's proven, and otherwise prints "Nothing to report." It never changes your branch or files, and it posts to GitHub only if you add `--post`.
 
 | Option | What it does |
 |---|---|
@@ -86,11 +86,26 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 | `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only |
 | `--again` | Starts over and reviews the whole pull request, ignoring saved reviews |
 | `--max-calls N` | Stops after asking the AI N times. Whatever is left counts as unchecked, and running it again carries on. A hunch needs 2 or more calls to prove, so a very low limit may get nowhere |
+| `--post` | Comments on the pull request with each proven bug |
 | `--json` | Prints one JSON object at the end, for AI agents and scripts |
 
 `prowl --version` prints the version.
 
 Exit codes: `0` for nothing to report, `1` for bugs found, `2` for a review that failed or is incomplete, `130` if you stop it early (any bug already printed is proven). "Nothing to report." means no bug was proven, not that there are none. An incomplete review never prints "Nothing to report."
+
+### Comment on the pull request
+
+```bash
+prowl pr 42 --post
+```
+
+- Each proven bug gets a comment on its line, with the failing test folded away. They're sent together, so people get one notification.
+- If a bug isn't on a line that GitHub shows in the pull request, it goes in the review's main text.
+- Comments come from your own GitHub account, and say they're automated.
+- Nothing is posted if no bug is proven, or if the pull request changed during the review.
+- The same bug isn't posted twice. If you've already reviewed it, adding `--post` uses no more AI. `--again` can find the same bug afresh, and would post it again.
+- When a bug on a line is fixed, `prowl pr 42 --post` or `prowl recheck 42 --post` replies to its comment once.
+- It never approves, blocks or merges anything.
 
 ### What Prowl remembers
 
@@ -167,6 +182,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `since` | The commit this was compared with, if it only covered what's new |
 | `calls` | How many times this run asked the AI |
 | `bugs` | Each proven bug: its ID, place, whether it was seen before and in which pull request, title, reason, test and command |
+| `posted` | The link to what was posted with `--post` |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |
 | `unchecked` | Hunches that couldn't be tested, and why |
 

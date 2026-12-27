@@ -17,9 +17,9 @@ TOOL_CONFIG = {
 INSTALLED_DEPENDENCIES = ("node_modules", ".venv", "venv")
 
 
-def run(args, cwd=None, env=None):
+def run(args, cwd=None, env=None, text=""):
     try:
-        done = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        done = subprocess.run(args, cwd=cwd, env=env, input=text.encode(),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
         where = " Get it from https://cli.github.com, then run `gh auth login`." if args[0] == "gh" else ""
