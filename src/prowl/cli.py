@@ -140,9 +140,9 @@ def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: N
     return job
 
 
-def another_ai(command, allowed):
+def another_ai(key, allowed):
     """What to try when an AI couldn't finish. Never suggests one the person didn't choose."""
-    other = agents.other_than(command, allowed)
+    other = agents.other_than(key, allowed)
     if other:
         return f"To try another AI, add --reviewer {other}."
     return f"No other AI is chosen to review. `{NAME} use` changes that." if allowed else ""
@@ -187,26 +187,26 @@ def review(args, outcome):
     pr = PullRequest(repo, number)
     wrote = {args.wrote} - {"person"} if args.wrote else agents.authors(pr)
     options = agents.candidates(wrote, args.reviewer, allowed)
-    remembered = {ai.command: memory.new(pr, ai.command, PROMPTS) for ai in options}
+    remembered = {ai.spec: memory.new(pr, ai.spec, PROMPTS) for ai in options}
     if not args.again:
         remembered = {key: memory.load(saved) for key, saved in remembered.items()}
     # A backup may have finished this one last time. False sorts first.
-    reviewer, *backups = sorted(options, key=lambda ai: not memory.finished(remembered[ai.command]))
-    saved = remembered[reviewer.command]
+    reviewer, *backups = sorted(options, key=lambda ai: not memory.finished(remembered[ai.spec]))
+    saved = remembered[reviewer.spec]
     if saved["hunches"] is None and not args.again:
-        old = memory.previous(saved, [ai.command for ai in options])
+        old = memory.previous(saved, [ai.spec for ai in options])
         if old and follows(pr, old["head"]):
             saved["since"] = old["head"]
     outcome["since"] = saved["since"]
-    outcome["reviewer"] = reviewer.command
-    if allowed and not args.reviewer and allowed[0] in wrote and reviewer.command not in wrote:
-        print(f"Reviewing with {reviewer.label}, because {agents.TOOLS[allowed[0]].label} wrote this change.",
+    outcome["reviewer"] = reviewer.spec
+    if allowed and not args.reviewer and agents.read(allowed[0]).key in wrote and reviewer.key not in wrote:
+        print(f"Reviewing with {reviewer.name}, because {agents.read(allowed[0]).label} wrote this change.",
               file=sys.stderr)
     elif args.reviewer or allowed:
-        log(f"Reviewer: {reviewer.label}")
+        log(f"Reviewer: {reviewer.name}")
     else:
-        own = " It wrote this change too, but no other AI is installed." if reviewer.command in wrote else ""
-        print(f"Reviewing with {reviewer.label}.{own} Choose who reviews with `{NAME} use`.", file=sys.stderr)
+        own = " It wrote this change too, but no other AI is installed." if reviewer.key in wrote else ""
+        print(f"Reviewing with {reviewer.name}.{own} Choose who reviews with `{NAME} use`.", file=sys.stderr)
 
     job = None
     known = [{**bug, "number": bug.get("number", review["number"]), "seen_before": True}
@@ -236,15 +236,15 @@ def review(args, outcome):
                         if isinstance(problem, LimitReached):
                             raise
                         if not backups:
-                            raise ReviewError(f"{problem}\n{another_ai(reviewer.command, allowed)}".strip())
+                            raise ReviewError(f"{problem}\n{another_ai(reviewer.key, allowed)}".strip())
                         status("")
                         failed, reviewer = reviewer, backups.pop(0)
-                        print(clean(f"{failed.label} couldn't review: {problem}\nTrying {reviewer.label}, your backup."),
+                        print(clean(f"{failed.name} couldn't review: {problem}\nTrying {reviewer.name}, your backup."),
                               file=sys.stderr, flush=True)
-                        job.reviewer, outcome["reviewer"] = reviewer, reviewer.command
-                        backup = remembered[reviewer.command]
+                        job.reviewer, outcome["reviewer"] = reviewer, reviewer.spec
+                        backup = remembered[reviewer.spec]
                         if backup["since"] != saved["since"]:  # its hunches are about a different copy
-                            backup = {**memory.new(pr, reviewer.command, PROMPTS), "since": saved["since"]}
+                            backup = {**memory.new(pr, reviewer.spec, PROMPTS), "since": saved["since"]}
                         job.saved = backup
     finally:
         status("")
@@ -274,7 +274,7 @@ def review(args, outcome):
             print("Install the project's packages in your copy of it, then run this from there.",
                   file=sys.stderr)
         hint = "Run it again to carry on." if args.max_calls and job.calls >= args.max_calls else \
-            another_ai(reviewer.command, allowed)
+            another_ai(reviewer.key, allowed)
         if hint:
             print(hint, file=sys.stderr)
         return FAILED
@@ -373,6 +373,13 @@ def at_least_one(text):
     return int(text)
 
 
+def an_ai(text):
+    try:
+        return agents.read(text).spec
+    except ReviewError as problem:
+        raise argparse.ArgumentTypeError(problem)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog=NAME, description="Review a pull request. Quiet unless a bug is proven.",
@@ -383,7 +390,9 @@ def main(argv=None):
                              formatter_class=argparse.RawDescriptionHelpFormatter)
     pr.add_argument("number", nargs="?", help="its number or link; default: the branch you're on")
     pr.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
-    pr.add_argument("--reviewer", choices=list(agents.TOOLS), help="which AI reviews")
+    pr.add_argument("--reviewer", type=an_ai, metavar="AI",
+                    help=f"which AI reviews this time: {', '.join(agents.TOOLS)}, or with a model and "
+                         "thinking level, like claude:opus:high")
     pr.add_argument("--wrote", choices=list(agents.TOOLS) + ["person"], help="who wrote the change")
     pr.add_argument("-v", "--verbose", action="store_true", help="show each hunch and why it was dropped")
     pr.add_argument("--again", action="store_true", help="start over, ignoring the saved review")
@@ -396,6 +405,7 @@ def main(argv=None):
                                              "change goes last. With nothing, shows your choice.")
     choice.add_argument("ai", nargs="*", metavar="AI",
                         help=f"{', '.join(agents.TOOLS)}, or several, starting with your favourite. "
+                             "Add a model and thinking level like claude:opus:high, or claude::high. "
                              f"`auto` lets {NAME} pick")
     choice.add_argument("--here", action="store_true", help="only for the project you're in")
     again = commands.add_parser("recheck", help="check whether the bugs proven in a pull request are fixed",

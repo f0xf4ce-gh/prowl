@@ -52,11 +52,15 @@ An AI that wrote the change goes last, because a different one is more likely to
 |---|---|
 | `prowl use claude agy` | Prefers Claude, then Gemini, with the change's author last |
 | `prowl use claude` | Only Claude reviews, including code it wrote |
+| `prowl use claude:opus:high` | Only Claude, with that model and thinking level |
+| `prowl use claude::high` | Changes only the thinking level |
 | `prowl use agy --here` | Uses Gemini in this project only |
 | `prowl use` | Shows your choice |
 | `prowl use auto` | Forgets your choice (add `--here` for this project's) |
 
 Prowl knows who wrote a change only if the AI signed a commit or the pull request, or the branch starts with `claude/`, `gemini/` or `codex/`. Otherwise it follows your order. To tell it for one run, add `--wrote claude`.
+
+A model is whatever name the AI's own command accepts. Prowl checks Gemini's names when you choose (`agy models` lists them), but a wrong Claude or Codex name only shows up as an error in your next review. Thinking levels are `low`, `medium`, `high` and `xhigh`, plus `max` for Claude. Higher ones are slower and use more of your plan. If you don't set them, Claude uses its default model and level, Gemini its newest model, and Codex its default model at `high`.
 
 Prowl never uses or suggests an AI that isn't on your list unless you name one with `--reviewer`. If you have no list, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
 
@@ -87,7 +91,7 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 | `-v`, `--verbose` | Shows the number of AI calls, each hunch, failing test output and why hunches were dropped |
 | `--repo owner/name` | Reviews a pull request in another project (needs a pull request number too) |
 | `--wrote claude`, `agy`, `codex` or `person` | Says who wrote the change, when the pull request doesn't |
-| `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only |
+| `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only. Add a model and thinking level like `claude:opus:high`. A name alone uses the ones you saved |
 | `--again` | Starts over and reviews the whole pull request, ignoring saved reviews |
 | `--max-calls N` | Stops after asking the AI N times. Whatever is left counts as unchecked, and running it again carries on. A hunch needs 2 or more calls to prove, so a very low limit may get nowhere |
 | `--post` | Comments on the pull request with each proven bug |
@@ -190,7 +194,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 |---|---|
 | `result` | `bugs`, `nothing_proven`, `incomplete`, `failed` or `stopped` |
 | `message` | Why it failed |
-| `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed |
+| `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed, with its model and thinking level if you set them, like `claude:opus:high` |
 | `since` | The commit this was compared with, if it only covered what's new |
 | `calls` | How many times this run asked the AI |
 | `bugs` | Each proven bug: its ID, place, whether it was seen before and in which pull request, title, reason, test and command |

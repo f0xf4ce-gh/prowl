@@ -25,22 +25,22 @@ def tool(command, check, sign_in):
     return None if signed_in(check) else f"couldn't confirm you're signed in. Try `{sign_in}`"
 
 
-def names(keys):
-    return ", then ".join(agents.TOOLS[key].label for key in keys)
+def names(specs):
+    return ", then ".join(agents.read(spec).name for spec in specs)
 
 
-def use(keys, here):
+def use(specs, here):
     """Save or show which AIs may review."""
-    if keys:
-        keys = [] if keys == ["auto"] else list(dict.fromkeys(keys))
-        for key in keys:
-            if key not in agents.TOOLS:
-                raise ReviewError(f"I don't know `{key}`. Choose from: {', '.join(agents.TOOLS)}, or auto on its own.")
-            if not agents.installed(key):
-                raise ReviewError(f"`{agents.TOOLS[key].command}` isn't installed, so nothing was changed.")
-        agents.choose(keys, here)
-        for key in keys:
-            ai = agents.TOOLS[key]
+    if specs:
+        ais = [] if specs == ["auto"] else [agents.read(spec) for spec in dict.fromkeys(specs)]
+        if len({ai.key for ai in ais}) < len(ais):
+            raise ReviewError("List each AI once, with one model and thinking level.")
+        for ai in ais:
+            if not agents.installed(ai.spec):
+                raise ReviewError(f"`{ai.command}` isn't installed, so nothing was changed.")
+            ai.check()
+        agents.choose([ai.spec for ai in ais], here)
+        for ai in ais:
             problem = tool(ai.command, ai.status, ai.sign_in)
             if problem:
                 print(f"{ai.label}: {problem}")
@@ -82,8 +82,8 @@ def doctor(work_parent):
              show("GitHub (gh)", "not installed. Get it from https://cli.github.com" if not shutil.which("gh")
                   else tool("gh", ["gh", "auth", "status"], "gh auth login"))]
     chosen = agents.chosen()
-    reviewers = [show(f"{ai.label} ({key})", tool(ai.command, ai.status, ai.sign_in), "signed in")
-                 for key, ai in agents.TOOLS.items() if key in (chosen or agents.TOOLS)]
+    reviewers = [show(f"{ai.label} ({ai.spec})", tool(ai.command, ai.status, ai.sign_in), "signed in")
+                 for ai in map(agents.read, chosen or agents.TOOLS)]
     print()
     if not all(ready) or not any(reviewers):
         print("Not ready yet. You need the sandbox, GitHub and at least one AI.")

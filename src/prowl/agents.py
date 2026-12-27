@@ -32,12 +32,34 @@ def parse_envelope(tool, code, out, err):
     return envelope
 
 
-class Claude:
+class Tool:
+    """An AI, with the model and thinking level the person asked for. Empty means its usual one."""
+    levels = ("low", "medium", "high", "xhigh")
+
+    def __init__(self, key=None, model="", effort=""):
+        self.key, self.model, self.effort = key, model, effort
+
+    @property
+    def spec(self):
+        """How the person writes it: `claude`, `claude:opus`, `claude::high` or `claude:opus:high`."""
+        return f"{self.key}:{self.model}:{self.effort}".rstrip(":")
+
+    @property
+    def name(self):
+        details = ", ".join(filter(None, [self.model, self.effort]))
+        return f"{self.label} ({details})" if details else self.label
+
+    def check(self):
+        """Raise ReviewError if the model is known not to exist. Asks no AI."""
+
+
+class Claude(Tool):
     command = "claude"
     status, sign_in = ["claude", "auth", "status"], "claude auth login"
     label = "Claude"
     signs = re.compile(r"co-authored-by:[^\n]*(claude|anthropic)|generated (with|by) \[?claude", re.I)
     branch = "claude/"
+    levels = Tool.levels + ("max",)
 
     def ask(self, prompt, schema, cwd):
         code, out, err = run_tool([
@@ -47,6 +69,8 @@ class Claude:
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--disable-slash-commands", "--no-session-persistence",
             "--output-format", "json", "--json-schema", json.dumps(schema),
+            *(["--model", self.model] if self.model else []),
+            *(["--effort", self.effort] if self.effort else []),
         ], cwd, prompt)
         envelope = parse_envelope(self.command, code, out, err)
         answer = envelope.get("structured_output")
@@ -56,14 +80,14 @@ class Claude:
         return answer
 
 
-class Antigravity:
+class Antigravity(Tool):
     command = "agy"
     status, sign_in = ["agy", "models"], "agy login"
     label = "Gemini, through Antigravity"
     signs = re.compile(r"co-authored-by:[^\n]*(gemini|antigravity)"
                        r"|generated (with|by) \[?(gemini|antigravity|google antigravity)", re.I)
     branch = "gemini/"
-    model = None
+    picked = None
 
     def pick_model(self, cwd):
         # Antigravity also offers Claude models, so its default could be the AI that wrote the change.
@@ -71,12 +95,21 @@ class Antigravity:
         found = [m for m in re.findall(r"\bgemini-[\w.-]+", out) if "orchestrator" not in m]
         if code or not found:
             raise ReviewError(f"`agy models` listed no Gemini model: {(err or out).strip()[-300:]}")
+        # Its models are named for their thinking level, like `gemini-4-neon-high`.
+        fits = [m for m in found if (not self.model or m == self.model or m.startswith(self.model + "-"))
+                and (not self.effort or m.endswith("-" + self.effort))]
+        if not fits:
+            raise ReviewError(f"`agy` has no Gemini model like `{self.spec}`. It has: {', '.join(found)}.")
         # `agy` lists its newest family first, at high effort. Its xhigh took 27 minutes on a small change.
-        return found[0]
+        return fits[0]
+
+    def check(self):
+        if self.model or self.effort:
+            self.pick_model(os.getcwd())
 
     def ask(self, prompt, schema, cwd):
-        if not self.model:
-            self.model = self.pick_model(cwd)
+        if not self.picked:
+            self.picked = self.pick_model(cwd)
         # Print mode starts in "auto", which reads files outside the working folder without asking.
         denied = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
         for temp in sorted({os.path.realpath(t) for t in (tempfile.gettempdir(), "/tmp", "/var/tmp")}):
@@ -87,7 +120,7 @@ class Antigravity:
             "deny": denied,
         }}
         code, out, err = run_tool([
-            self.command, "--model", self.model, "--sandbox", "--disable-slash-commands",
+            self.command, "--model", self.picked, "--sandbox", "--disable-slash-commands",
             "--settings", json.dumps(settings),
             "--output-format", "json", "--json-schema", json.dumps(schema),
             "-p", prompt,
@@ -99,7 +132,7 @@ class Antigravity:
         return answer
 
 
-class Codex:
+class Codex(Tool):
     command = "codex"
     status, sign_in = ["codex", "login", "status"], "codex login"
     label = "Codex"
@@ -116,8 +149,6 @@ class Codex:
         "permissions.prowl.network.enabled=false",
         'approval_policy="never"', 'web_search="disabled"', "project_doc_max_bytes=0",
         "agents.enabled=false",
-        # At its usual effort it raised about one hunch per change and judged them too quickly.
-        'model_reasoning_effort="high"',
         # Its commands would otherwise see every variable in the person's shell, tokens included.
         'shell_environment_policy={inherit="none",set={PATH="/usr/bin:/bin:/usr/sbin:/sbin"}}',
         "allow_login_shell=false",
@@ -139,8 +170,11 @@ class Codex:
             args = [self.command, "exec", "--ignore-user-config", "--ignore-rules", "--strict-config",
                     "--ephemeral", "--skip-git-repo-check", "--color", "never",
                     "--output-schema", shape, "--output-last-message", last]
-            for limit in [files] + self.limits:
+            # At its usual effort it raised about one hunch per change and judged them too quickly.
+            for limit in [files, f'model_reasoning_effort="{self.effort or "high"}"'] + self.limits:
                 args += ["-c", limit]
+            if self.model:
+                args += ["--model", self.model]
             for feature in self.off:
                 args += ["--disable", feature]
             code, out, err = run_tool(args + ["-"], cwd, prompt)
@@ -158,8 +192,23 @@ class Codex:
 TOOLS = {"claude": Claude, "agy": Antigravity, "codex": Codex}
 
 
-def installed(key):
-    return bool(shutil.which(TOOLS[key].command))
+def read(spec):
+    """The AI meant by `claude`, `claude:opus`, `claude::high` or `claude:opus:high`."""
+    key, model, effort = (spec.split(":") + ["", ""])[:3]
+    if key not in TOOLS or spec.count(":") > 2:
+        raise ReviewError(f"I don't know `{spec}`. Choose from: {', '.join(TOOLS)}. "
+                          "Add a model and thinking level like `claude:opus:high`.")
+    # It becomes an argument of the AI's command, so it mustn't look like an option.
+    if model and not re.fullmatch(r"[A-Za-z0-9][\w.\[\]-]*", model):
+        raise ReviewError(f"`{model}` isn't a model's name.")
+    if effort and effort not in TOOLS[key].levels:
+        raise ReviewError(f"`{effort}` isn't a thinking level for {TOOLS[key].label}. "
+                          f"Choose from: {', '.join(TOOLS[key].levels)}.")
+    return TOOLS[key](key, model, effort)
+
+
+def installed(spec):
+    return bool(shutil.which(read(spec).command))
 
 
 def authors(pr):
@@ -180,39 +229,46 @@ def git_config(*args):
 
 
 def chosen():
-    """The AIs the person chose with `prowl use`, in order. Empty if they haven't."""
+    """The AIs the person chose with `prowl use`, in order, as they wrote them. Empty if they haven't."""
     code, text = git_config("--get", f"{NAME}.reviewer")
     # Don't guess when it can't be read: the code could go to an AI the person didn't choose.
-    if code not in (0, 1) or set(text.split()) - set(TOOLS):
-        raise ReviewError(f"I can't read which AI you chose ({text[-200:]}). Run `{NAME} use` with one of: "
-                          + ", ".join(TOOLS))
-    return text.split()
+    try:
+        if code not in (0, 1):
+            raise ReviewError(text[-200:])
+        return [read(spec).spec for spec in text.split()]
+    except ReviewError as problem:
+        raise ReviewError(f"I can't read which AI you chose. {problem}\nRun `{NAME} use` to choose again, "
+                          f"like `{NAME} use claude`.")
 
 
-def choose(keys, here):
-    """Save the choice for every project, or only this one. No keys means forget it."""
+def choose(specs, here):
+    """Save the choice for every project, or only this one. None means forget it."""
     where = "--local" if here else "--global"
     if here and git_config("--local", "--list")[0]:
         raise ReviewError("You're not in a project. Go to its folder first, or leave out --here.")
-    code, problem = git_config(where, *(["--replace-all", f"{NAME}.reviewer", " ".join(keys)] if keys
+    code, problem = git_config(where, *(["--replace-all", f"{NAME}.reviewer", " ".join(specs)] if specs
                                         else ["--unset-all", f"{NAME}.reviewer"]))
-    if code and (keys or code != 5):  # 5 means there was nothing to forget
+    if code and (specs or code != 5):  # 5 means there was nothing to forget
         raise ReviewError(f"I couldn't save that: {problem[-300:]}")
 
 
-def other_than(command, allowed=()):
+def other_than(key, allowed=()):
     """Another installed AI to suggest when this one couldn't finish, or None."""
-    return next((key for key in allowed or TOOLS if key != command and installed(key)), None)
+    others = (read(spec).key for spec in allowed or TOOLS if installed(spec))
+    return next((other for other in others if other != key), None)
 
 
 def candidates(wrote, wanted=None, allowed=()):
     """The AIs to review with, in order. The person's list keeps its order, except that an AI which
     wrote the change goes last. Without a list, it's one AI, which didn't write it if possible."""
-    options = [wanted] if wanted else sorted(allowed or filter(installed, TOOLS), key=lambda key: key in wrote)
-    found = [TOOLS[key]() for key in options if installed(key)]
+    if wanted:  # A name on its own means that AI as the person's list has it.
+        options = [next((spec for spec in allowed if read(spec).key == wanted), wanted)]
+    else:
+        options = sorted(allowed or filter(installed, TOOLS), key=lambda spec: read(spec).key in wrote)
+    found = [read(spec) for spec in options if installed(spec)]
     if found:
         return found if allowed else found[:1]
-    names = " or ".join(f"`{TOOLS[key].command}`" for key in options or TOOLS)
+    names = " or ".join(f"`{read(spec).command}`" for spec in options or TOOLS)
     raise ReviewError(f"I need an AI tool to review with. Install {names}.")
 
 

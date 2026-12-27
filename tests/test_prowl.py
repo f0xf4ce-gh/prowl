@@ -214,6 +214,32 @@ class Setup(unittest.TestCase):
                 self.assertEqual(self.use(bad)[0], 2)
                 self.assertIn("use Claude", self.use()[1])
 
+    def test_remembers_a_model_and_thinking_level(self):
+        self.fake("claude")
+        for spec, says in (("claude:opus:high", "Claude (opus, high)"), ("claude::max", "Claude (max)"),
+                           ("claude:opus", "Claude (opus)"), ("claude", "Claude")):
+            with self.subTest(spec):
+                self.assertEqual(self.use(spec), (0, f"Reviews here use {says}.\n"))
+                self.assertEqual(agents.chosen(), [spec])
+        self.fake("codex")
+        for bad in (["claude:--bare"], ["claude::huge"], ["claude:a:high:b"], ["codex::max"],
+                    ["claude:opus", "claude:sonnet"]):
+            with self.subTest(bad):
+                self.assertEqual(self.use(*bad)[0], 2)
+                self.assertEqual(agents.chosen(), ["claude"])
+
+    def test_picks_a_gemini_model_by_name_and_thinking_level(self):
+        listed = "\n".join(["gemini-pro-orchestrator", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+                            "gemini-4-carbon-medium", "gemini-4-carbon-high", "claude-opus-high"])
+        with mock.patch.object(agents, "run_tool", return_value=(0, listed, "")):
+            for spec, model in (("agy", "gemini-4-neon-high"), ("agy::xhigh", "gemini-4-neon-xhigh"),
+                                ("agy:gemini-4-carbon:high", "gemini-4-carbon-high"),
+                                ("agy:gemini-4-carbon-medium", "gemini-4-carbon-medium")):
+                self.assertEqual(agents.read(spec).pick_model("/"), model)
+            for spec in ("agy:claude-opus", "agy:gemini-4-carbon:low", "agy:gemini-3"):
+                with self.subTest(spec), self.assertRaisesRegex(ReviewError, "no Gemini model like"):
+                    agents.read(spec).check()
+
     def test_doctor_only_checks_the_ais_you_chose(self):
         for name in ("gh", "claude", "codex"):
             self.fake(name)
@@ -931,6 +957,39 @@ class WholeReview(unittest.TestCase):
         with mock.patch.object(agents.Codex, "ask", side_effect=ReviewError("limit reached")):
             code, _, err = self.review(args=["--reviewer", "codex"])
         self.assertEqual((code, self.asked), (2, []), err)
+
+    def test_asks_for_the_chosen_model_and_thinking_level(self):
+        for spec, wanted in (("claude:opus:max", ["--model opus", "--effort max"]),
+                             ("agy::xhigh", ["--model gemini-9-neon-xhigh"]),
+                             ("codex:gpt-x:low", ["--model gpt-x", '-c model_reasoning_effort="low"']),
+                             ("codex", ['-c model_reasoning_effort="high"'])):
+            self.choose(spec)
+            code, _, err = self.review(message="x")
+            self.assertEqual(code, 1, err)
+            for entry in self.asked:
+                for option in wanted:
+                    self.assertIn(option, " ".join(entry["args"]))
+        self.choose("claude")
+        self.review()
+        self.assertFalse({"--model", "--effort"} & set(self.asked[0]["args"]))
+
+    def test_reviewer_option_can_change_the_model_once(self):
+        self.choose("claude:opus:high")
+        for spec, model in (("claude", "opus"), ("claude:sonnet", "sonnet")):  # its name alone means the saved one
+            code, _, err = self.review(args=["--reviewer", spec])
+            self.assertEqual(code, 1, err)
+            self.assertIn(f"--model {model}", " ".join(self.asked[0]["args"]))
+        with self.assertRaises(SystemExit):
+            self.review(args=["--reviewer", "claude::huge"])
+
+    def test_another_model_does_not_repeat_the_saved_review(self):
+        self.choose("claude:opus")
+        self.review()
+        self.assertEqual(self.review(again=True)[0], 1)
+        self.assertEqual(self.asked, [])
+        self.choose("claude:sonnet")
+        self.review(again=True)
+        self.assertIn("--model sonnet", " ".join(self.asked[0]["args"]))
 
     def json_review(self, **options):
         code, out, err = self.review(args=["--json"], **options)
