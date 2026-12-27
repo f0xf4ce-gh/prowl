@@ -108,7 +108,8 @@ def post(repo, number, head, since, bugs, fixed):
     env = signed_in_as(poster) if poster else None
     # Only our own, or anyone could stop a bug being posted by copying its mark. Both accounts count,
     # so choosing another doesn't post everything again.
-    ours = {run(["gh", "api", "user", "--jq", ".login"]).strip(), poster}
+    # A deleted account's comments have no name, so an account that wasn't chosen mustn't count as one of ours.
+    ours = {name for name in (run(["gh", "api", "user", "--jq", ".login"]).strip(), poster) if name}
     comments = [comment for comment in lines(f"{pull}/comments") if comment["login"] in ours]
     said = "\n".join((item["body"] or "") for item in
                      comments + [review for review in lines(f"{pull}/reviews") if review["login"] in ours])

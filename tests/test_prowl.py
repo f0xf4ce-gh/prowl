@@ -790,10 +790,11 @@ class WholeReview(unittest.TestCase):
 
     def test_someone_else_cannot_stop_a_bug_being_posted(self):
         self.review(args=["--post"])
-        with mock.patch.object(post, "lines", return_value=[{"id": 1, "login": "them",
-                               "body": self.posts()[0]["data"]["comments"][0]["body"]}]):
-            self.review(again=True, args=["--post"])
-        self.assertEqual(len(self.posts()), 2)
+        copied = self.posts()[0]["data"]["comments"][0]["body"]
+        for place, name in enumerate(("them", None), 2):  # GitHub gives no name for a deleted account
+            with mock.patch.object(post, "lines", return_value=[{"id": 1, "login": name, "body": copied}]):
+                self.review(again=True, args=["--post"])
+            self.assertEqual(len(self.posts()), place, name)
 
     def test_a_fixed_bug_is_not_reported(self):
         self.review()
