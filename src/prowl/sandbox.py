@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import ReviewError, processes
+from . import ReviewError, memory, processes
 from .checkout import INSTALLED_DEPENDENCIES
 
 TIMEOUT = 180
@@ -55,6 +55,7 @@ def mac_profile(folder, home, readable):
   (subpath "/Library/Keychains"))
 (allow file-read* file-read-data
   {allowed})
+(deny file-read* file-read-data (subpath {q(os.path.realpath(memory.ROOT))}))
 (allow file-write* (subpath {q(folder)})
   (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))
 (allow file-ioctl (literal "/dev/dtracehelper"))
@@ -83,6 +84,9 @@ def wrap(command, folder, cwd, readable):
             args += ["--tmpfs", private]
     for path in paths:
         args += ["--ro-bind", path, path]
+    remembered = os.path.realpath(memory.ROOT)  # last, because it can be outside the home folder
+    if os.path.isdir(remembered):
+        args += ["--tmpfs", remembered]
     return args + ["--bind", folder, folder, "--chdir", cwd] + shell
 
 

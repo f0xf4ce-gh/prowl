@@ -1,4 +1,5 @@
 """Raise hunches about a change, then keep only the ones a failing test proves."""
+import hashlib
 import os
 import re
 import secrets
@@ -113,6 +114,9 @@ Answer from the text above. You don't need to read any files.
 """
 
 
+# Changes whenever the instructions above do, so that an old review isn't mistaken for a new one.
+PROMPTS = hashlib.sha256("".join([FIND, DISPROVE, RETRY, JUDGE, SAME]).encode()).hexdigest()[:12]
+
 # What a test prints when it needs something that isn't installed, as opposed to being wrong.
 MISSING = re.compile(r"^.*(?:No module named|Cannot find (?:module|package)|command not found"
                      r"|npm error (?:code ENOTFOUND|could not determine executable)).*$", re.M)
@@ -157,7 +161,9 @@ def shows_bug(marker, code, output):
 
 class Review:
     def __init__(self, reviewer, checkout, covered, title, dependencies, log, report,
-                 status=lambda text: None):
+                 status=lambda text: None, saved=None, save=lambda saved: None):
+        self.saved = saved or {"calls": 0, "hunches": None, "settled": []}
+        self.save = save
         self.reviewer, self.checkout, self.covered = reviewer, checkout, covered
         self.title, self.dependencies = title, dependencies
         self.log, self.report, self.status = log, report, status
@@ -183,28 +189,26 @@ class Review:
         self.status(f"{self.reviewer.label} is reading the change")
         hunches = self.ask(FIND.format(title=self.title, limit=MAX_HUNCHES, hidden=hidden),
                            HUNCHES)["hunches"][:MAX_HUNCHES]
+        self.saved["hunches"] = hunches
+        self.save(self.saved)
         self.log(f"Testing {len(hunches)} hunch{'es' if len(hunches) != 1 else ''}")
         if hunches:
             self.status(f"Checking 0 of {len(hunches)}")
         findings = []
         pool = ThreadPoolExecutor(AT_ONCE)
         try:
-            jobs = {pool.submit(self.test, hunch): hunch for hunch in hunches}
+            jobs = {pool.submit(self.test, hunch): place for place, hunch in enumerate(hunches)}
             for done, job in enumerate(as_completed(jobs), 1):
-                hunch = jobs[job]
                 finding, why, problem, notes = job.result()
                 if finding and self.repeats(finding, findings):
                     finding, why = None, "it repeats a bug already proven"
-                label = f"{hunch['side']}{hunch['line']} {hunch['file']}: {hunch['title']}"
-                result = "proven" if finding else f"not checked: {problem}" if problem else f"dropped: {why}"
-                self.log("\n".join([label, *notes, f"  {result}"]))
                 if finding:
-                    findings.append(finding)
-                    self.report(finding)
-                elif problem:
-                    self.unchecked.append(f"{label} ({problem})")
-                else:
-                    self.dropped.append(f"{label} ({why})")
+                    finding["id"] = secrets.token_hex(3)
+                settled = {"hunch": jobs[job], "result": "proven" if finding else "unchecked" if problem else "dropped",
+                           "why": problem or why, "notes": notes, "bug": finding}
+                self.saved["settled"].append(settled)
+                self.save(self.saved)
+                self.settle(settled, findings)
                 self.status(f"Checking {done} of {len(hunches)}")
         except BaseException:
             processes.stop_all()
@@ -212,6 +216,18 @@ class Review:
         finally:
             pool.shutdown(cancel_futures=True)
         return findings
+
+    def settle(self, settled, findings):
+        """Tell the person how a hunch ended."""
+        hunch, why = self.saved["hunches"][settled["hunch"]], settled["why"]
+        label = f"{hunch['side']}{hunch['line']} {hunch['file']}: {hunch['title']}"
+        ending = {"proven": "proven", "unchecked": f"not checked: {why}", "dropped": f"dropped: {why}"}
+        self.log("\n".join([label, *settled["notes"], f"  {ending[settled['result']]}"]))
+        if settled["bug"]:
+            findings.append(settled["bug"])
+            self.report(settled["bug"])
+        else:
+            (self.unchecked if settled["result"] == "unchecked" else self.dropped).append(f"{label} ({why})")
 
     def repeats(self, finding, findings):
         nearby = [f for f in findings if f["file"] == finding["file"]]
@@ -286,7 +302,7 @@ class Review:
                            VERDICT)
         if not verdict["proven"]:
             return None, verdict["reason"]
-        return {**hunch, **proof, "passed_before": code == 0}, None
+        return {**hunch, **proof, "passed_before": code == 0, "output": output[-6000:]}, None
 
     def run_test(self, source, proof):
         return sandbox.run_test(source, proof["test_path"], proof["test_code"], proof["command"],

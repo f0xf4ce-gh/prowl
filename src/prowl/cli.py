@@ -8,10 +8,10 @@ import signal
 import sys
 import tempfile
 
-from . import NAME, ReviewError, __version__, agents, sandbox
+from . import NAME, ReviewError, __version__, agents, memory, sandbox
 from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, number_diff, run
 from .doctor import doctor, use
-from .review import Review
+from .review import PROMPTS, Review
 
 NOTHING, FOUND, FAILED = 0, 1, 2
 FOR_AGENTS = f"""for AI agents:
@@ -29,7 +29,7 @@ FOR_AGENTS = f"""for AI agents:
 
 exit codes: 0 nothing proven, 1 bugs, 2 failed or incomplete, 130 stopped"""
 PROJECT_FILES = ("package.json", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
-BUG_FIELDS = ("file", "side", "line", "title", "reason", "test_path", "test_code", "command", "passed_before")
+BUG_FIELDS = ("id", "file", "side", "line", "title", "reason", "test_path", "test_code", "command", "passed_before")
 # Antigravity and Codex can read the shared temporary folders, so we deny those and work
 # elsewhere. Codex gives up without trying if the copy sits inside a folder it's told is denied.
 WORK_PARENT = os.path.expanduser("~/Library/Caches" if sys.platform == "darwin" else "~/.cache")
@@ -48,7 +48,7 @@ def show(finding):
     before = "It passes on the code before this change." if finding["passed_before"] else \
         "It doesn't apply to the code before this change."
     return "\n".join([
-        clean(f"{finding['side']}{finding['line']} {finding['file']}"),
+        clean(f"{finding['side']}{finding['line']} {finding['file']}  [bug {finding['id']}]"),
         indent(finding["title"], "  "),
         indent(finding["reason"], "  "),
         "",
@@ -119,7 +119,7 @@ def workspace():
         sandbox.remove(folder)
 
 
-def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: None):
+def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: None, **memories):
     """Copy the pull request into `work`. Returns a review to run, or None if there's nothing to read."""
     checkout = Checkout(pr, work)
     if checkout.hidden:
@@ -127,7 +127,7 @@ def prepare(pr, reviewer, work, dependencies, log, report, status=lambda text: N
     numbered, covered = number_diff(checkout.diff)
     if not covered:
         return None
-    job = Review(reviewer, checkout, covered, pr.title, dependencies, log, report, status)
+    job = Review(reviewer, checkout, covered, pr.title, dependencies, log, report, status, **memories)
     with open(os.path.join(work, "changes.txt"), "w", encoding="utf-8") as file:
         file.write(f"Receipt: {job.receipt}\n\n{numbered}")
     return job
@@ -161,6 +161,15 @@ def review(args, outcome):
             status("")
             print(show(finding) + "\n", flush=True)
 
+    def save(saved):
+        """Forgetting a review is better than stopping one."""
+        try:
+            memory.save(saved)
+        except OSError as problem:
+            if not outcome.get("unsaved"):
+                outcome["unsaved"] = True
+                print(clean(f"I couldn't save this review: {problem.strerror}"), file=sys.stderr, flush=True)
+
     sandbox.require()
     repo, number = which_pr(args.number, args.repo)
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
@@ -180,7 +189,8 @@ def review(args, outcome):
     try:
         with workspace() as work:
             status("Fetching the change")
-            job = prepare(pr, reviewer, work, installed_dependencies(repo), log, report, status)
+            job = prepare(pr, reviewer, work, installed_dependencies(repo), log, report, status,
+                          saved=memory.new(pr, reviewer.command, PROMPTS), save=save)
             while job:
                 try:
                     findings = job.run()
@@ -193,6 +203,7 @@ def review(args, outcome):
                     print(clean(f"{failed.label} couldn't review: {problem}\nTrying {reviewer.label}, your backup."),
                           file=sys.stderr, flush=True)
                     job.reviewer, outcome["reviewer"] = reviewer, reviewer.command
+                    job.saved = memory.new(pr, reviewer.command, PROMPTS)
     finally:
         status("")
     if not job:
@@ -224,6 +235,28 @@ def review(args, outcome):
     return FOUND if findings else NOTHING
 
 
+def forget(repo):
+    """Delete what's remembered about a project, once the person agrees."""
+    repo = repo or current_repo()
+    count = len(memory.reviews(repo))
+    if not count:
+        print(f"Nothing is saved about {repo}.")
+        return NOTHING
+    print(f"This deletes {count} saved review{'s' if count > 1 else ''} of {repo}, with the bugs and tests in "
+          f"{'them' if count > 1 else 'it'}.\nNothing on GitHub changes. This can't be undone.")
+    try:
+        answer = input("Delete? [y/N] ")
+    except EOFError:
+        print()
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Nothing was deleted.")
+        return NOTHING
+    memory.forget(repo)
+    print("Deleted.")
+    return NOTHING
+
+
 def new_outcome():
     return {"result": "failed", "message": "", "pull_request": None, "reviewer": None,
             "bugs": [], "dropped": [], "unchecked": []}
@@ -241,6 +274,7 @@ def review_as_json(args):
         code, outcome["result"] = 130, "stopped"
     except Exception as problem:
         code, outcome["message"] = FAILED, f"{NAME} broke: {type(problem).__name__}: {problem}"
+    outcome.pop("unsaved", None)
     print(clean(json.dumps(outcome, indent=2)))
     return code
 
@@ -265,6 +299,8 @@ def main(argv=None):
                         help=f"{', '.join(agents.TOOLS)}, or several with backups after the first. "
                              f"`auto` lets {NAME} pick")
     choice.add_argument("--here", action="store_true", help="only for the project you're in")
+    lose = commands.add_parser("forget", help="delete the reviews saved for a project")
+    lose.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     commands.add_parser("doctor", help="check that everything is set up")
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     argv = sys.argv[1:] if argv is None else argv
@@ -280,6 +316,8 @@ def main(argv=None):
         if args.what == "use":
             use(args.ai, args.here)
             return NOTHING
+        if args.what == "forget":
+            return forget(args.repo)
         return review(args, new_outcome())
     except ReviewError as problem:
         print(clean(f"Couldn't review: {problem}" if args.what == "pr" else str(problem)), file=sys.stderr)

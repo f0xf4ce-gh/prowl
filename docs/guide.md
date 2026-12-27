@@ -90,6 +90,16 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 
 Exit codes: `0` for nothing to report, `1` for bugs found, `2` for a review that failed or is incomplete, `130` if you stop it early (any bug already printed is proven). "Nothing to report." means no bug was proven, not that there are none. An incomplete review never prints "Nothing to report."
 
+### What Prowl remembers
+
+Prowl saves each review on your computer as it goes: the suspicions, tests, results and proven bugs. Each bug gets a short ID, like `[bug 3f9a1c]`. Reviews are kept in `~/Library/Application Support/prowl` on a Mac, or `~/.local/state/prowl` on Linux (or under `XDG_STATE_HOME`), so updating or uninstalling Prowl leaves them alone. Tests can't read that folder.
+
+To delete everything saved about the project you're in, or one you name with `--repo`:
+
+```bash
+prowl forget
+```
+
 ## Use it from an AI agent
 
 `prowl pr --help` tells an agent how to run Prowl and read the result. To have your agent use it in every project, add this to its instructions, such as `~/.claude/CLAUDE.md`:
@@ -106,7 +116,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `result` | `bugs`, `nothing_proven`, `incomplete`, `failed` or `stopped` |
 | `message` | Why it failed |
 | `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed |
-| `bugs` | Each proven bug: its place, title, reason, test and command |
+| `bugs` | Each proven bug: its ID, place, title, reason, test and command |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |
 | `unchecked` | Hunches that couldn't be tested, and why |
 

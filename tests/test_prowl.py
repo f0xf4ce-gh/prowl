@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from prowl import ReviewError, __version__, agents, cli, sandbox
+from prowl import ReviewError, __version__, agents, cli, memory, sandbox
 from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
 from prowl.review import Review, installed_commands, safe_test_path, shows_bug
 
@@ -34,6 +34,12 @@ PROOF = {"real": True, "reason": "total() skips the first price.", "test_path": 
          "test_code": TEST, "command": "python3 check_total.py"}
 PROVEN = {"proven": True, "reason": "It fails on the real code."}
 CLAUDE_SIGNED = "Change total\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+
+
+def use_empty_memory(test, folder):
+    patch = mock.patch.object(memory, "ROOT", os.path.join(folder, "memory"))
+    patch.start()
+    test.addCleanup(patch.stop)
 
 
 def use_empty_git_settings(test, folder):
@@ -295,6 +301,20 @@ class Sandbox(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertNotIn("hunter2", output)
 
+    def test_cannot_read_what_prowl_remembers(self):
+        # Beside installed packages, which a test can read, and not in a home folder, which it can't.
+        real = os.path.join(self.work, "installed")
+        kept = os.path.join(real, "memory")
+        os.makedirs(kept)
+        for place in (real, kept):
+            with open(os.path.join(place, "x"), "w") as file:
+                file.write("hunter2")
+        with mock.patch.object(memory, "ROOT", kept):
+            for place, seen in ((real, True), (kept, False)):
+                output = sandbox.run_test(self.source, "t.py", f"print(open({place + '/x'!r}).read())",
+                                          "python3 t.py", self.work, {"node_modules": real})[1]
+                self.assertEqual("hunter2" in output, seen, output)
+
     def test_cannot_write_outside(self):
         target = os.path.join(self.work, "escaped")
         self.run_code(f"open({target!r}, 'w').write('x')")
@@ -407,6 +427,7 @@ class WholeReview(unittest.TestCase):
         self.repo = os.path.join(self.root, "repo")
         os.mkdir(self.repo)
         use_empty_git_settings(self, self.root)
+        use_empty_memory(self, self.root)
         self.git("init", "-q")
         self.git("config", "uploadpack.allowAnySHA1InWant", "true")
 
@@ -456,7 +477,8 @@ class WholeReview(unittest.TestCase):
     def test_reports_a_proven_bug(self):
         code, out, err = self.review(args=["--reviewer", "agy"])
         self.assertEqual(code, 1, err)
-        self.assertTrue(out.startswith("R2 shop.py\n  The first price is left out"), out)
+        self.assertRegex(out, r"^R2 shop\.py  \[bug [0-9a-f]{6}\]\n")
+        self.assertTrue(out.split("\n", 1)[1].startswith("  The first price is left out"), out)
         self.assertIn("It passes on the code before this change.", out)
         self.assertEqual({entry["tool"] for entry in self.asked}, {"agy"})
         self.assertIn("gemini-9-neon-high", self.asked[0]["args"])
@@ -702,7 +724,7 @@ class WholeReview(unittest.TestCase):
                    **{key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")})
         parent = os.path.join(self.root, "work")
         os.mkdir(parent)
-        start = f"import sys; from prowl import cli; cli.WORK_PARENT = {parent!r}; sys.exit(cli.main())"
+        start = f"import sys; from prowl import cli, memory; cli.WORK_PARENT = {parent!r}; memory.ROOT = {memory.ROOT!r}; sys.exit(cli.main())"
         prowl = subprocess.Popen([sys.executable, "-c", start, "pr", "1", "--repo", "me/shop"], env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.time() + 20
@@ -718,6 +740,36 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(os.listdir(parent), [])
         left = subprocess.run(["pgrep", "-f", self.bin + os.sep], capture_output=True, text=True)
         self.assertEqual(left.stdout, "")
+        self.assertEqual((len(self.saved()["hunches"]), self.saved()["settled"]), (4, []))
+
+    def saved(self):
+        name, = memory.reviews("me/shop")
+        with open(os.path.join(memory.folder("Me/Shop"), "reviews", name)) as file:
+            return json.load(file)
+
+    def test_saves_each_hunch_as_it_is_settled(self):
+        with mock.patch.object(Review, "repeats", side_effect=[False, KeyboardInterrupt]), \
+                mock.patch("prowl.processes.stop_all"):
+            _, out, _ = self.review(hunches=[HUNCH, HUNCH])
+        seen = self.saved()
+        self.assertEqual(([s["result"] for s in seen["settled"]], len(seen["hunches"])), (["proven"], 2))
+        self.assertIn(f"[bug {seen['settled'][0]['bug']['id']}]", out)
+        self.assertEqual(os.stat(memory.ROOT).st_mode & 0o777, 0o700)
+
+    def test_a_review_goes_on_when_it_cannot_be_saved(self):
+        with mock.patch.object(memory, "save", side_effect=OSError(28, "No space left on device")):
+            code, _, err = self.review()
+        self.assertEqual((code, err.count("couldn't save")), (1, 1), err)
+
+    def test_forgets_a_project_only_when_told_to(self):
+        self.review()
+        for answer, left in (("", 1), (EOFError, 1), ("y", 0)):
+            with mock.patch("builtins.input", side_effect=[answer]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["forget", "--repo", "me/shop"]), 0)
+            self.assertEqual(len(memory.reviews("me/shop")), left)
+        for bad in ("me/..", "../me", "me", "a/b/c", "/"):
+            with self.subTest(bad), self.assertRaises(ReviewError):
+                memory.forget(bad)
 
     def test_leaves_nothing_behind(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(cli, "WORK_PARENT", os.path.join(temp, "new")), \

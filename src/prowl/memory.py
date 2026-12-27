@@ -1,0 +1,58 @@
+"""Remembers each review on this computer, in a folder of its own that tests can't read."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+from . import NAME, ReviewError
+
+FORMAT = 1
+ROOT = os.path.join(os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin" else
+                    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), NAME)
+
+
+def folder(repo):
+    """Where a project's reviews are. GitHub ignores case in names, so this does too."""
+    parts = repo.lower().split("/")
+    if len(parts) != 2 or any(part in ("", ".", "..") or os.sep in part for part in parts):
+        raise ReviewError(f"`{repo}` isn't a project. Use the form owner/name.")
+    return os.path.join(ROOT, "repos", *parts)
+
+
+def path(review):
+    return os.path.join(folder(review["repo"]), "reviews",
+                        f"{review['number']}-{review['head']}-{review['reviewer']}.json")
+
+
+def new(pr, reviewer, prompts):
+    """A review with nothing in it yet. `hunches` is None until the AI has listed them."""
+    return {"format": FORMAT, "repo": pr.repo, "number": pr.number, "base": pr.base, "head": pr.head,
+            "reviewer": reviewer, "prompts": prompts, "calls": 0, "hunches": None, "settled": []}
+
+
+def save(review):
+    """Replace the file in one step, so stopping partway can't leave half of one."""
+    target = path(review)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    os.chmod(ROOT, 0o700)  # which keeps other people out of everything inside it
+    handle, temp = tempfile.mkstemp(dir=os.path.dirname(target), suffix=".part")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(review, file, indent=1)
+        os.replace(temp, target)
+    except BaseException:
+        os.remove(temp)
+        raise
+
+
+def reviews(repo):
+    """The names of the files saved for a project."""
+    try:
+        return sorted(name for name in os.listdir(os.path.join(folder(repo), "reviews")) if name.endswith(".json"))
+    except FileNotFoundError:
+        return []
+
+
+def forget(repo):
+    shutil.rmtree(folder(repo))
