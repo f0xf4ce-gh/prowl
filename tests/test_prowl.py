@@ -449,12 +449,18 @@ class WholeReview(unittest.TestCase):
         self.git("commit", "-qm", message)
         return self.git("rev-parse", "HEAD")
 
-    def review(self, hunches=(HUNCH,), proof=PROOF, verdict=PROVEN, same=False, before=None, after=None,
-               message=CLAUDE_SIGNED, link=None, args=()):
+    def make_commits(self, before, after, message, link):
         base = self.commit(before or {"shop.py": BEFORE}, "start")
         if link:
             os.symlink(*link)
-        head = self.commit(after or {"shop.py": AFTER}, message)
+        return base, self.commit(after or {"shop.py": AFTER}, message)
+
+    def review(self, hunches=(HUNCH,), proof=PROOF, verdict=PROVEN, same=False, before=None, after=None,
+               message=CLAUDE_SIGNED, link=None, args=(), again=False):
+        if not again:
+            shutil.rmtree(memory.ROOT, ignore_errors=True)
+            self.commits = self.make_commits(before, after, message, link)
+        base, head = self.commits
         self.git("update-ref", "refs/pull/1/head", head)
         paths = {key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")}
         with open(paths["FAKE_GH"], "w") as file:
@@ -725,7 +731,7 @@ class WholeReview(unittest.TestCase):
         parent = os.path.join(self.root, "work")
         os.mkdir(parent)
         start = f"import sys; from prowl import cli, memory; cli.WORK_PARENT = {parent!r}; memory.ROOT = {memory.ROOT!r}; sys.exit(cli.main())"
-        prowl = subprocess.Popen([sys.executable, "-c", start, "pr", "1", "--repo", "me/shop"], env=env,
+        prowl = subprocess.Popen([sys.executable, "-c", start, "pr", "1", "--repo", "me/shop", "--again"], env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.time() + 20
         started = ""
@@ -755,6 +761,58 @@ class WholeReview(unittest.TestCase):
         self.assertEqual(([s["result"] for s in seen["settled"]], len(seen["hunches"])), (["proven"], 2))
         self.assertIn(f"[bug {seen['settled'][0]['bug']['id']}]", out)
         self.assertEqual(os.stat(memory.ROOT).st_mode & 0o777, 0o700)
+
+    def test_an_unchanged_review_is_repeated_without_an_ai(self):
+        for options in ({}, {"proof": {**PROOF, "real": False}}, {"hunches": []}):
+            first = self.review(**options)
+            second = self.review(again=True)
+            self.assertEqual((second[:2], self.asked), (first[:2], []))
+            self.assertIn("Nothing has changed", second[2])
+        self.review(again=True, args=["--again"])
+        self.assertTrue(self.asked)
+
+    def test_carries_on_without_repeating_settled_hunches(self):
+        with mock.patch.object(Review, "repeats", side_effect=[False, KeyboardInterrupt]), \
+                mock.patch("prowl.processes.stop_all"):
+            _, first, _ = self.review(hunches=[HUNCH, HUNCH, {**HUNCH, "line": 400}])
+        code, out, err = self.review(again=True)
+        self.assertEqual((code, out.count("[bug ")), (1, 2), err)
+        self.assertTrue(out.startswith(first), out)
+        self.assertEqual(len(self.asked), 3)  # disprove, judge and compare, for the one hunch left
+        self.assertTrue(memory.finished(self.saved()))
+
+    def test_tries_again_what_could_not_be_checked(self):
+        self.assertEqual(self.review(proof="fail")[0], 2)
+        code, _, err = self.review(again=True)
+        self.assertEqual((code, len(self.asked)), (1, 2), err)
+
+    def test_an_old_review_is_not_used_for_new_instructions_or_a_broken_file(self):
+        self.review()
+        with mock.patch.object(cli, "PROMPTS", "new"):
+            self.review(again=True)
+        self.assertEqual(len(self.asked), 3)
+        name, = memory.reviews("me/shop")
+        with open(os.path.join(memory.folder("me/shop"), "reviews", name), "w") as file:
+            file.write("{")
+        self.review(again=True)
+        self.assertEqual(len(self.asked), 3)
+
+    def test_a_limit_on_calls_is_not_a_clean_review(self):
+        self.choose("claude", "agy")
+        for limit, args in ((1, []), (2, ["--again"])):
+            code, out, err = self.review(args=["--max-calls", str(limit), *args])
+            self.assertEqual((code, out, len(self.asked)), (2, "", limit), err)
+            self.assertIn("Run it again to carry on.", err)
+        code, _, err = self.review(again=True)
+        self.assertEqual((code, len(self.asked)), (1, 2), err)
+        self.assertEqual({entry["tool"] for entry in self.asked}, {"claude"})
+
+    def test_uses_the_review_a_backup_finished(self):
+        self.choose("claude", "agy")
+        with mock.patch.object(agents.Claude, "ask", side_effect=ReviewError("limit reached")):
+            self.review()
+        code, _, err = self.review(again=True)
+        self.assertEqual((code, self.asked), (1, []), err)
 
     def test_a_review_goes_on_when_it_cannot_be_saved(self):
         with mock.patch.object(memory, "save", side_effect=OSError(28, "No space left on device")):

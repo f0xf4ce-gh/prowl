@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import ReviewError, processes, sandbox
@@ -159,11 +160,16 @@ def shows_bug(marker, code, output):
     return code not in (0, None) and printed is not None
 
 
+class LimitReached(ReviewError):
+    """The person's limit on AI calls, so another AI mustn't be tried."""
+
+
 class Review:
     def __init__(self, reviewer, checkout, covered, title, dependencies, log, report,
-                 status=lambda text: None, saved=None, save=lambda saved: None):
+                 status=lambda text: None, saved=None, save=lambda saved: None, limit=None):
         self.saved = saved or {"calls": 0, "hunches": None, "settled": []}
-        self.save = save
+        self.save, self.limit = save, limit
+        self.calls, self.counting = 0, threading.Lock()
         self.reviewer, self.checkout, self.covered = reviewer, checkout, covered
         self.title, self.dependencies = title, dependencies
         self.log, self.report, self.status = log, report, status
@@ -171,16 +177,28 @@ class Review:
         self.dropped = []
         self.unchecked = []
 
+    def call(self, prompt, schema):
+        """Every use of the AI goes through here, so that it's counted."""
+        with self.counting:
+            if self.limit and self.calls >= self.limit:
+                raise LimitReached(f"the limit of {self.limit} AI call{'s' if self.limit > 1 else ''} was reached")
+            self.calls += 1
+            self.saved["calls"] += 1
+        return self.reviewer.ask(prompt, schema, self.checkout.work)
+
     def ask(self, prompt, schema):
         """Ask about the files. An AI that couldn't open them finds nothing, which mustn't look like a clean review."""
         schema = shape(receipt=TEXT, **schema["properties"])
         for _ in range(ATTEMPTS):
-            answer = self.reviewer.ask(prompt + RECEIPT, schema, self.checkout.work)
+            answer = self.call(prompt + RECEIPT, schema)
             if self.receipt in str(answer.get("receipt")):
                 return answer
         raise ReviewError(f"{self.reviewer.label} couldn't open the files, or didn't try.")
 
-    def run(self):
+    def find(self):
+        """Ask for hunches, unless an earlier run of this review already did."""
+        if self.saved["hunches"] is not None:
+            return self.saved["hunches"]
         hidden = ""
         if self.checkout.hidden:
             hidden = "These AI tool settings were removed from both folders: " + ", ".join(
@@ -191,24 +209,33 @@ class Review:
                            HUNCHES)["hunches"][:MAX_HUNCHES]
         self.saved["hunches"] = hunches
         self.save(self.saved)
-        self.log(f"Testing {len(hunches)} hunch{'es' if len(hunches) != 1 else ''}")
-        if hunches:
-            self.status(f"Checking 0 of {len(hunches)}")
-        findings = []
+        return hunches
+
+    def run(self):
+        hunches, findings = self.find(), []
+        # One that couldn't be checked gets another try.
+        settled = self.saved["settled"] = [s for s in self.saved["settled"] if s["result"] != "unchecked"]
+        for earlier in settled:
+            self.settle(earlier, findings)
+        left = sorted(set(range(len(hunches))) - {s["hunch"] for s in settled})
+        if not left:
+            return findings
+        self.log(f"Testing {len(left)} hunch{'es' if len(left) != 1 else ''}")
+        self.status(f"Checking {len(settled)} of {len(hunches)}")
         pool = ThreadPoolExecutor(AT_ONCE)
         try:
-            jobs = {pool.submit(self.test, hunch): place for place, hunch in enumerate(hunches)}
-            for done, job in enumerate(as_completed(jobs), 1):
+            jobs = {pool.submit(self.test, hunches[place]): place for place in left}
+            for done, job in enumerate(as_completed(jobs), len(settled) + 1):
                 finding, why, problem, notes = job.result()
                 if finding and self.repeats(finding, findings):
                     finding, why = None, "it repeats a bug already proven"
                 if finding:
                     finding["id"] = secrets.token_hex(3)
-                settled = {"hunch": jobs[job], "result": "proven" if finding else "unchecked" if problem else "dropped",
-                           "why": problem or why, "notes": notes, "bug": finding}
-                self.saved["settled"].append(settled)
+                ending = {"hunch": jobs[job], "result": "proven" if finding else "unchecked" if problem else "dropped",
+                          "why": problem or why, "notes": notes, "bug": finding}
+                settled.append(ending)
                 self.save(self.saved)
-                self.settle(settled, findings)
+                self.settle(ending, findings)
                 self.status(f"Checking {done} of {len(hunches)}")
         except BaseException:
             processes.stop_all()
@@ -235,8 +262,7 @@ class Review:
             return False
         reported = "\n".join(f"- {f['side']}{f['line']}: {f['title']}. {f['reason']}" for f in nearby)
         try:
-            return self.reviewer.ask(SAME.format(reported=reported, **finding), REPEAT,
-                                     self.checkout.work)["repeat"]
+            return self.call(SAME.format(reported=reported, **finding), REPEAT)["repeat"]
         except ReviewError:
             return False  # Better to show a proven bug twice than to lose one.
 

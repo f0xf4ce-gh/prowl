@@ -31,6 +31,23 @@ def new(pr, reviewer, prompts):
             "reviewer": reviewer, "prompts": prompts, "calls": 0, "hunches": None, "settled": []}
 
 
+def load(review):
+    """The saved review of the same code, by the same AI with the same instructions. Otherwise `review` itself."""
+    try:
+        with open(path(review), encoding="utf-8") as file:
+            saved = json.load(file)
+    except (OSError, ValueError):
+        return review
+    same = ("format", "number", "base", "head", "reviewer", "prompts")
+    return saved if isinstance(saved, dict) and all(saved.get(key) == review[key] for key in same) else review
+
+
+def finished(review):
+    """Every hunch was settled. One that couldn't be checked is always worth another try."""
+    return review["hunches"] is not None and \
+        sum(settled["result"] != "unchecked" for settled in review["settled"]) == len(review["hunches"])
+
+
 def save(review):
     """Replace the file in one step, so stopping partway can't leave half of one."""
     target = path(review)

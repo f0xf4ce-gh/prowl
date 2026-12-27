@@ -80,10 +80,12 @@ Without a number, it reviews the pull request of the branch you're on. It takes 
 
 | Option | What it does |
 |---|---|
-| `-v`, `--verbose` | Shows each hunch, failing test output and why hunches were dropped |
+| `-v`, `--verbose` | Shows the number of AI calls, each hunch, failing test output and why hunches were dropped |
 | `--repo owner/name` | Reviews a pull request in another project (needs a pull request number too) |
 | `--wrote claude`, `agy`, `codex` or `person` | Says who wrote the change, when the pull request doesn't |
 | `--reviewer claude`, `agy` or `codex` | Chooses the reviewer for this run only |
+| `--again` | Starts over, ignoring the saved review |
+| `--max-calls N` | Stops after asking the AI N times. Whatever is left counts as unchecked, and running it again carries on. A hunch needs 2 or more calls to prove, so a very low limit may get nowhere |
 | `--json` | Prints one JSON object at the end, for AI agents and scripts |
 
 `prowl --version` prints the version.
@@ -93,6 +95,11 @@ Exit codes: `0` for nothing to report, `1` for bugs found, `2` for a review that
 ### What Prowl remembers
 
 Prowl saves each review on your computer as it goes: the suspicions, tests, results and proven bugs. Each bug gets a short ID, like `[bug 3f9a1c]`. Reviews are kept in `~/Library/Application Support/prowl` on a Mac, or `~/.local/state/prowl` on Linux (or under `XDG_STATE_HOME`), so updating or uninstalling Prowl leaves them alone. Tests can't read that folder.
+
+- **If a review is stopped**, run it again. It carries on, and asks the AI only about what's left.
+- **If nothing has changed**, you get the same result at once, with no AI use.
+- **If something couldn't be checked**, that part is tried again.
+- **A new push, or a different AI**, gets a new review. So does an update to Prowl that changes what it asks the AI.
 
 To delete everything saved about the project you're in, or one you name with `--repo`:
 
@@ -116,6 +123,7 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `result` | `bugs`, `nothing_proven`, `incomplete`, `failed` or `stopped` |
 | `message` | Why it failed |
 | `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed |
+| `calls` | How many times this run asked the AI |
 | `bugs` | Each proven bug: its ID, place, title, reason, test and command |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |
 | `unchecked` | Hunches that couldn't be tested, and why |

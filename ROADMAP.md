@@ -5,11 +5,10 @@ Prowl is early. This is where it's heading, not a promise, and the order may cha
 **Works today**
 - Reviews a GitHub pull request from your terminal, using the AI tools you already have
 - Reports a bug only when a failing test proves it
+- Picks up a stopped review where it left off, and skips work it has already done
 - Remembers which AI you want, and gives AI agents a result they can read
 
 **Next: remember**
-- Pick up a stopped review where it left off
-- Skip work it has already done
 - Check whether a bug it found is fixed, or has come back
 
 **Then: learn your repo**
