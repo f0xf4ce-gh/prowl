@@ -34,7 +34,7 @@ def parse_envelope(tool, code, out, err):
 
 class Tool:
     """An AI, with the model and thinking level the person asked for. Empty means its usual one."""
-    levels = ("low", "medium", "high", "xhigh")
+    levels = ("low", "medium", "high", "xhigh", "max")
 
     def __init__(self, key=None, model="", effort=""):
         self.key, self.model, self.effort = key, model, effort
@@ -59,7 +59,6 @@ class Claude(Tool):
     label = "Claude"
     signs = re.compile(r"co-authored-by:[^\n]*(claude|anthropic)|generated (with|by) \[?claude", re.I)
     branch = "claude/"
-    levels = Tool.levels + ("max",)
 
     def ask(self, prompt, schema, cwd):
         code, out, err = run_tool([
@@ -87,6 +86,7 @@ class Antigravity(Tool):
     signs = re.compile(r"co-authored-by:[^\n]*(gemini|antigravity)"
                        r"|generated (with|by) \[?(gemini|antigravity|google antigravity)", re.I)
     branch = "gemini/"
+    levels = ("low", "medium", "high", "xhigh")
     picked = None
 
     def pick_model(self, cwd):
@@ -95,8 +95,9 @@ class Antigravity(Tool):
         found = [m for m in re.findall(r"\bgemini-[\w.-]+", out) if "orchestrator" not in m]
         if code or not found:
             raise ReviewError(f"`agy models` listed no Gemini model: {(err or out).strip()[-300:]}")
-        # Its models are named for their thinking level, like `gemini-4-neon-high`.
-        fits = [m for m in found if (not self.model or m == self.model or m.startswith(self.model + "-"))
+        # Its models are named for their thinking level, like `gemini-4-neon-high`. Any part of a name will do,
+        # so `neon` still works when the next version comes out.
+        fits = [m for m in found if (not self.model or f"-{self.model.lower()}-" in f"-{m}-")
                 and (not self.effort or m.endswith("-" + self.effort))]
         if not fits:
             raise ReviewError(f"`agy` has no Gemini model like `{self.spec}`. It has: {', '.join(found)}.")

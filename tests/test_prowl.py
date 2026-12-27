@@ -196,7 +196,8 @@ class Setup(unittest.TestCase):
         subprocess.check_call(["git", "init", "-q", project])
         self.assertIn("No AI chosen", self.use()[1])
         self.assertEqual(self.use("claude", "agy"), (
-            0, "Reviews here use Claude, then Gemini, through Antigravity. One that wrote the change goes last.\n"))
+            0, "Reviews here use Claude (default model), then Gemini, through Antigravity (default model). "
+               "One that wrote the change goes last.\n"))
         self.assertEqual(self.use("agy", "--here", cwd=project)[0], 0)
         self.assertIn("use Gemini", self.use(cwd=project)[1])
         self.assertIn("use Claude", self.use()[1])
@@ -216,13 +217,13 @@ class Setup(unittest.TestCase):
 
     def test_remembers_a_model_and_thinking_level(self):
         self.fake("claude")
-        for spec, says in (("claude:opus:high", "Claude (opus, high)"), ("claude::max", "Claude (max)"),
-                           ("claude:opus", "Claude (opus)"), ("claude", "Claude")):
+        for spec, says in (("claude:opus:high", "Claude (opus, high)"), ("claude::max", "Claude (default model, max)"),
+                           ("claude:opus", "Claude (opus)"), ("claude", "Claude (default model)")):
             with self.subTest(spec):
                 self.assertEqual(self.use(spec), (0, f"Reviews here use {says}.\n"))
                 self.assertEqual(agents.chosen(), [spec])
         self.fake("codex")
-        for bad in (["claude:--bare"], ["claude::huge"], ["claude:a:high:b"], ["codex::max"],
+        for bad in (["claude:--bare"], ["claude::huge"], ["claude:a:high:b"], ["codex::ultra"],
                     ["claude:opus", "claude:sonnet"]):
             with self.subTest(bad):
                 self.assertEqual(self.use(*bad)[0], 2)
@@ -234,9 +235,10 @@ class Setup(unittest.TestCase):
         with mock.patch.object(agents, "run_tool", return_value=(0, listed, "")):
             for spec, model in (("agy", "gemini-4-neon-high"), ("agy::xhigh", "gemini-4-neon-xhigh"),
                                 ("agy:gemini-4-carbon:high", "gemini-4-carbon-high"),
-                                ("agy:gemini-4-carbon-medium", "gemini-4-carbon-medium")):
+                                ("agy:gemini-4-carbon-medium", "gemini-4-carbon-medium"),
+                                ("agy:Carbon:high", "gemini-4-carbon-high"), ("agy:neon", "gemini-4-neon-high")):
                 self.assertEqual(agents.read(spec).pick_model("/"), model)
-            for spec in ("agy:claude-opus", "agy:gemini-4-carbon:low", "agy:gemini-3"):
+            for spec in ("agy:claude-opus", "agy:gemini-4-carbon:low", "agy:gemini-3", "agy:carb"):
                 with self.subTest(spec), self.assertRaisesRegex(ReviewError, "no Gemini model like"):
                     agents.read(spec).check()
 

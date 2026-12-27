@@ -26,7 +26,9 @@ def tool(command, check, sign_in):
 
 
 def names(specs):
-    return ", then ".join(agents.read(spec).name for spec in specs)
+    ais = [agents.read(spec) for spec in specs]
+    return ", then ".join(
+        f"{ai.label} ({', '.join(filter(None, [ai.model or 'default model', ai.effort]))})" for ai in ais)
 
 
 def use(specs, here):

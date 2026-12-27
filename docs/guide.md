@@ -54,13 +54,32 @@ An AI that wrote the change goes last, because a different one is more likely to
 | `prowl use claude` | Only Claude reviews, including code it wrote |
 | `prowl use claude:opus:high` | Only Claude, with that model and thinking level |
 | `prowl use claude::high` | Changes only the thinking level |
+| `prowl use agy:neon` | Only Gemini, with its newest Neon model |
 | `prowl use agy --here` | Uses Gemini in this project only |
 | `prowl use` | Shows your choice |
 | `prowl use auto` | Forgets your choice (add `--here` for this project's) |
 
 Prowl knows who wrote a change only if the AI signed a commit or the pull request, or the branch starts with `claude/`, `gemini/` or `codex/`. Otherwise it follows your order. To tell it for one run, add `--wrote claude`.
 
-A model is whatever name the AI's own command accepts. Prowl checks Gemini's names when you choose (`agy models` lists them), but a wrong Claude or Codex name only shows up as an error in your next review. Thinking levels are `low`, `medium`, `high` and `xhigh`, plus `max` for Claude. Higher ones are slower and use more of your plan. If you don't set them, Claude uses its default model and level, Gemini its newest model, and Codex its default model at `high`.
+#### Models and thinking levels
+
+You don't need to set these. Without them, Prowl uses:
+
+| AI | Model | Thinking level |
+|---|---|---|
+| Claude | Its default for your plan | That model's default |
+| Gemini | The first one `agy models` lists | The level in that model's name |
+| Codex | Its default | `high`, because it missed more at its usual level |
+
+These change as the AI companies update them, so keep the AI tools themselves up to date. Prowl ignores a model you picked inside the AI tool itself, so set it here instead.
+
+If you do choose a model, a short name like `claude:opus` or `agy:neon` moves to new versions by itself. A full name like `claude:claude-opus-5-5` stays on that version. For Codex, use a full name.
+
+- Thinking levels are `low`, `medium`, `high`, `xhigh` and `max`, though not every model has them all. Gemini has no `max`. Higher ones are slower and use more of your plan.
+- Prowl checks Gemini's names when you choose. A wrong Claude or Codex name only shows up as an error in your next review.
+- If you've set `CLAUDE_CODE_EFFORT_LEVEL`, Claude uses that level instead.
+
+#### Your list
 
 Prowl never uses or suggests an AI that isn't on your list unless you name one with `--reviewer`. If you have no list, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
 
