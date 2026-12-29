@@ -37,6 +37,7 @@ PYTHONPATH=src python3 -m unittest discover tests -k test_two_bugs_on_one_line
 | `src/prowl/sandbox.py` | Runs a test with no network or secrets |
 | `src/prowl/memory.py` | Saves reviews on this computer |
 | `src/prowl/lessons.py` | Keeps what the person taught it about a project |
+| `src/prowl/misses.py` | Finds later fixes to code it reviewed |
 | `src/prowl/processes.py` | Starts programs, and stops them all together |
 | `src/prowl/doctor.py` | Checks the setup |
 | `tests/` | The tests and stand-ins |

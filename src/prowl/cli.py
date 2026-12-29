@@ -3,12 +3,13 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sys
 import tempfile
 
-from . import NAME, ReviewError, __version__, agents, clean, lessons, memory, sandbox, watch
+from . import NAME, ReviewError, __version__, agents, clean, lessons, memory, misses, sandbox, watch
 from . import post as github
 from .checkout import INSTALLED_DEPENDENCIES, Checkout, PullRequest, current_repo, follows, number_diff, run
 from .doctor import doctor, use
@@ -372,8 +373,75 @@ def wrong(args):
 def missed(args):
     """Learn to look for a bug that a review missed."""
     repo, number = which_pr(args.number, args.repo)
-    lesson = lessons.add(repo, "missed", args.look_for, args.file, number=number)
-    print(clean(f"Saved as lesson {lesson['id']}, for changes to {', '.join(lesson['paths'])}."))
+    if args.fix == number:
+        raise ReviewError("--fix is the later pull request that fixed the bug, not the one that added it.")
+    lesson = lessons.add(repo, "missed", args.look_for, args.file, number=number, fix=args.fix)
+    print(clean(f"Saved as lesson {lesson['id']}, for changes to {', '.join(lesson['paths'])}."), flush=True)
+    if not args.fix or args.no_check:
+        return NOTHING
+    try:
+        reviewer, suspected = suspects_it_now(repo, number, args.fix, lesson)
+    except ReviewError as problem:
+        raise ReviewError(f"The lesson is saved, but I couldn't check it: {problem}")
+    if suspected:
+        print(clean(f"With it, {reviewer} now suspects something where pull request {args.fix} made its fix: "
+                    f"{suspected}\nThat's a suspicion. It doesn't show that {NAME} would prove the bug."))
+        return NOTHING
+    print(f"Even with it, {reviewer} didn't suspect anything where pull request {args.fix} made its fix.\n"
+          f"To word it differently, run `{NAME} lessons --remove {lesson['id']}`, then `{NAME} missed` again.")
+    return FOUND
+
+
+def suspects_it_now(repo, number, fix, lesson):
+    """Reread an old pull request with a lesson. Returns the reviewer's name, and the hunch near the later fix or None.
+    Usually one AI call. No test is run."""
+    sandbox.require()
+    pr, later = PullRequest(repo, number), PullRequest(repo, fix)
+    reviewer = agents.candidates(agents.authors(pr), None, agents.chosen())[0]
+
+    def lines(folder, file):
+        try:
+            with open(os.path.join(folder, file), encoding="utf-8", errors="replace") as source:
+                return source.read().split("\n")
+        except OSError:  # it isn't there, or isn't a file
+            return []
+    with workspace() as work:
+        job = prepare(pr, reviewer, work, {}, lambda text: None, lambda bug: None, taught=[lesson])
+        if not job or not job.missed:
+            raise ReviewError(f"pull request {number} didn't change {' or '.join(lesson['paths'])}.")
+        print(f"Checking it: {reviewer.name} is rereading pull request {number}.", file=sys.stderr, flush=True)
+        hunches = [hunch for hunch in job.find() if (hunch["file"], hunch["side"], hunch["line"]) in job.covered]
+        read = [lines(job.checkout.project if hunch["side"] == "R" else job.checkout.before, hunch["file"])
+                for hunch in hunches]
+    with workspace() as work:  # fetched only now, so the AI couldn't see the fix
+        checkout = Checkout(later, work)
+        _, near = number_diff(checkout.diff)  # the lines it changed, and the three on each side
+        for hunch, old in zip(hunches, read):
+            places = misses.now_at(hunch["line"], old, lines(checkout.before, hunch["file"]))
+            if any((hunch["file"], "L", place) in near for place in places):
+                return reviewer.name, hunch["title"]
+    return reviewer.name, None
+
+
+def show_misses(args):
+    """Suggest where a review may have missed something. Saves nothing."""
+    repo = args.repo or current_repo()
+    print("Looking through merged pull requests", file=sys.stderr, flush=True)
+    known = {(lesson["from"]["number"], lesson["from"].get("fix")) for lesson in lessons.load(repo)}
+    found, unread = misses.suspects(repo, known)
+    if found:
+        print("Did any of these fix a bug that a review missed?")
+    else:
+        print("No later pull request changed lines from one that was reviewed and merged.")
+    for fix, number, files in found:
+        command = [NAME, "missed", str(number), "what to look for", "--fix", str(fix["number"])]
+        command += [part for file in files for part in ("--file", file)] + (["--repo", repo] if args.repo else [])
+        print(clean(f"\n  {fix['number']}: {fix['title']}\n    It changed lines from pull request {number}, in "
+                    f"{', '.join(files)}\n    If so: {' '.join(map(shlex.quote, command))}"))
+    if found:
+        print("\nA later change to a line doesn't mean it had a bug. Nothing was saved.")
+    if unread:
+        print(f"I couldn't read {unread} of them.", file=sys.stderr)
     return NOTHING
 
 
@@ -482,7 +550,15 @@ def main(argv=None):
     miss.add_argument("look_for", metavar="what", help=f"what to look for, in up to {lessons.LONGEST} characters")
     miss.add_argument("--file", action="append", metavar="PATH", required=True,
                       help="where to look for it: a file, a folder or a pattern. Can be repeated")
+    miss.add_argument("--fix", type=at_least_one, metavar="NUMBER",
+                      help="the later pull request that fixed it. The AI then rereads the old one, usually in 1 call, "
+                           "to check that it suspects the bug now")
+    miss.add_argument("--no-check", action="store_true", help="with --fix: don't ask the AI")
     miss.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
+    hunt = commands.add_parser("misses", help="look for bugs that reviews may have missed",
+                               description="List merged pull requests that changed lines from one that was reviewed. "
+                                           "Uses no AI and saves nothing.")
+    hunt.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     taught = commands.add_parser("lessons", help="show what you've taught it about a project")
     taught.add_argument("--remove", metavar="ID", help="forget this lesson")
     taught.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
@@ -513,8 +589,8 @@ def main(argv=None):
              "pause": lambda: watch.pause(True), "resume": lambda: watch.pause(False), "run": watch.run_once,
              None: lambda: print(clean(watch.status()))}[args.do]()
             return NOTHING
-        if args.what in ("wrong", "missed", "lessons"):
-            return {"wrong": wrong, "missed": missed, "lessons": show_lessons}[args.what](args)
+        if args.what in ("wrong", "missed", "misses", "lessons"):
+            return {"wrong": wrong, "missed": missed, "misses": show_misses, "lessons": show_lessons}[args.what](args)
         if args.what == "forget":
             return forget(args.repo)
         return review(args, new_outcome())

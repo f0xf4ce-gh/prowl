@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from prowl import ReviewError, __version__, agents, cli, lessons, memory, post, sandbox, watch
+from prowl import ReviewError, __version__, agents, cli, lessons, memory, misses, post, sandbox, watch
 from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
 from prowl.review import Review, installed_commands, safe_test_path, shows_bug
 
@@ -427,6 +427,10 @@ class Lessons(unittest.TestCase):
         for bad in ("/etc", "../x", "", "."):
             with self.subTest(bad), self.assertRaises(ReviewError):
                 lessons.place(bad)
+
+    def test_follows_a_line_to_where_it_is_now(self):
+        old, new = ["a", "b", "c", "d"], ["top", "a", "x", "y", "d"]
+        self.assertEqual([misses.now_at(line, old, new) for line in (1, 2, 4, 9)], [{2}, {3, 4}, {5}, set()])
 
     def test_one_that_never_helps_is_retired(self):
         self.assertTrue(lessons.retired(self.lesson(used=10)))
@@ -1343,6 +1347,51 @@ class WholeReview(unittest.TestCase):
         self.prowl("lessons", "--remove", taught[0]["id"])
         self.assertNotIn(taught[0]["id"], self.prowl("lessons")[1])
         self.assertEqual(self.prowl("lessons", "--remove", taught[0]["id"])[0], 2)
+
+    def later_fix(self):
+        """Merge pull request 1, move its lines down, then fix the bug in pull request 2."""
+        base = self.commit({"shop.py": "# top\n" + AFTER}, "more")
+        head = self.commit({"shop.py": "# top\n" + BEFORE}, "fix")
+        self.git("update-ref", "refs/pull/2/head", head)
+        path = os.path.join(self.root, "FAKE_GH")
+        with open(path) as file:
+            data = json.load(file)
+        data.update(number=1, merged_at="2026-01-01T00:00:00Z")
+        fix = {**data, "number": 2, "title": "Fix total\x1b[2J", "merged_at": "2026-01-02T00:00:00Z",
+               "head": {"ref": "fix", "sha": head}, "base": {**data["base"], "sha": base}}
+        with open(path, "w") as file:
+            json.dump({**data, "others": {"2": fix}, "closed": [fix, data, {**fix, "number": 3, "merged_at": None}]}, file)
+
+    def test_a_lesson_is_checked_against_the_later_fix(self):
+        for line, code, says in ((2, 0, "now suspects something"), (6, 1, "didn't suspect anything")):
+            with self.subTest(says):
+                self.git("checkout", "-q", "--orphan", f"start{line}")
+                self.review(hunches=[{**HUNCH, "line": line, "lesson": ""}], proof={**PROOF, "real": False})
+                self.later_fix()
+                open(os.path.join(self.root, "FAKE_LOG"), "w").close()
+                got, out = self.prowl("missed", "1", "Totals that skip a price", "--file", "shop.py", "--fix", "2")
+                self.assertEqual((got, says in out), (code, True), out)
+                with open(os.path.join(self.root, "FAKE_LOG")) as file:
+                    asked, = map(json.loads, file)  # one call
+                self.assertIn("Totals that skip a price", asked["prompt"])
+                self.assertEqual([lesson["used"] for lesson in lessons.load("me/shop")], [0])
+        code, out = self.prowl("missed", "1", "Docs", "--file", "docs", "--fix", "2")
+        self.assertEqual((code, "The lesson is saved, but" in out, "didn't change docs" in out), (2, True, True), out)
+        self.assertEqual(self.prowl("missed", "1", "x", "--file", "docs", "--fix", "2", "--no-check")[0], 0)
+        self.assertEqual(self.prowl("missed", "1", "x", "--file", "docs", "--fix", "1")[0], 2)
+
+    def test_suggests_misses_without_an_ai_and_saves_nothing(self):
+        self.review(hunches=[])
+        self.later_fix()
+        open(os.path.join(self.root, "FAKE_LOG"), "w").close()
+        code, out = self.prowl("misses")
+        self.assertEqual(code, 0, out)
+        self.assertIn("prowl missed 1 'what to look for' --fix 2 --file shop.py --repo me/shop", out)
+        self.assertNotIn("\x1b", out)
+        self.assertEqual(lessons.load("me/shop"), [])
+        self.prowl("missed", "1", "Totals", "--file", "shop.py", "--fix", "2", "--no-check")
+        self.assertIn("No later pull request", self.prowl("misses")[1])
+        self.assertEqual(os.path.getsize(os.path.join(self.root, "FAKE_LOG")), 0)
 
     def test_says_so_when_it_cannot_forget(self):
         self.review()

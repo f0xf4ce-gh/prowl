@@ -4,7 +4,7 @@ import os
 import re
 
 from . import NAME, ReviewError, agents, clean
-from .checkout import gh, number_diff, run
+from .checkout import fetch_diff, gh, number_diff, run
 
 HOME = "https://github.com/f0xf4ce-gh/prowl"
 LONGEST = 20_000  # GitHub allows 65,536 characters in all
@@ -129,7 +129,7 @@ def post(repo, number, head, since, bugs, fixed):
     bugs = [bug for bug in bugs if mark(bug) not in said]
     if not bugs:
         return None
-    _, shown = number_diff(run(["gh", "api", pull, "-H", "Accept: application/vnd.github.diff"]))
+    _, shown = number_diff(fetch_diff(repo, number))
 
     def on_its_line(bug):
         # An earlier bug's line may have moved. After a partial review, an L line is about a different copy.

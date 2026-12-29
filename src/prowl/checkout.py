@@ -61,6 +61,11 @@ class PullRequest:
             page += 1
 
 
+def fetch_diff(repo, number):
+    """The whole change, as GitHub shows it."""
+    return run(["gh", "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff"])
+
+
 def follows(pr, commit):
     """Whether the pull request only added to `commit`. A rebase or force push doesn't."""
     try:

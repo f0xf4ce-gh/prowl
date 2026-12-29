@@ -177,6 +177,16 @@ If a review missed a bug, name the pull request that added it, and say what to l
 prowl missed 42 "Totals that leave out the first or last price." --file src/shop.py
 ```
 
+If you know which pull request fixed the bug, add its number, like `--fix 57`. The AI then rereads the old pull request with your lesson, usually in one call, and Prowl says whether it now suspects something where the fix was made. That's a suspicion, not proof that Prowl would report the bug. `--no-check` skips this. The exit code is `0` if it does, `1` if it doesn't, and `2` if it couldn't be checked. Your lesson is saved either way.
+
+To find bugs that reviews may have missed:
+
+```bash
+prowl misses
+```
+
+It lists merged pull requests that changed lines from one Prowl reviewed, and gives you the command to run if one of them fixed a bug. It uses no AI and saves nothing. It looks at your 20 newest reviewed pull requests and the project's 100 most recently updated closed ones. It doesn't notice a fix that only adds lines.
+
 Prowl saves your words as a lesson, for that project only.
 
 - **After `wrong`**, that bug isn't reported again, and later reviews hear your reason when they try to disprove a suspicion. It doesn't change anything on GitHub.

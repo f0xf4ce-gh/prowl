@@ -2,11 +2,14 @@
 """Stands in for `gh api`, reading from $FAKE_GH."""
 import json
 import os
+import re
 import subprocess
 import sys
 
 data = json.load(open(os.environ["FAKE_GH"]))
 path = sys.argv[2]
+number = re.search(r"/pulls/(\d+)", path)
+data = data.get("others", {}).get(number and number[1], data)
 token = os.environ.get("GH_TOKEN", "")
 if sys.argv[1:3] == ["auth", "token"]:
     if sys.argv[-1] != "prowl-reviewer":
@@ -40,6 +43,8 @@ elif "/pulls/1/reviews?" in path or "/pulls/1/comments?" in path:
 elif "-H" in sys.argv:
     print(subprocess.check_output(["git", "-C", data["base"]["repo"]["clone_url"], "diff",
                                    data["base"]["sha"] + "..." + data["head"]["sha"]], text=True))
+elif "/pulls?state=closed" in path:
+    print(json.dumps(data["closed"]))
 elif path == "repos/{owner}/{repo}":
     print("me/shop")
 elif "/compare/" in path:
