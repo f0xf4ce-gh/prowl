@@ -185,7 +185,7 @@ To find bugs that reviews may have missed:
 prowl misses
 ```
 
-It lists merged pull requests that changed lines from one Prowl reviewed, and gives you the command to run if one of them fixed a bug. It uses no AI and saves nothing. It looks at your 20 newest reviewed pull requests and the project's 100 most recently updated closed ones. It doesn't notice a fix that only adds lines.
+It lists merged pull requests that changed lines from one Prowl reviewed, and gives you the command to run if one of them fixed a bug. It uses no AI and saves nothing. It looks at your 20 newest reviewed pull requests and the project's 100 most recently updated closed ones. It only notices a fix that changes or removes the same lines, so it won't find them all: on the 8 known bugs in the trial below, it links 4 to their fix.
 
 Prowl saves your words as a lesson, for that project only.
 
