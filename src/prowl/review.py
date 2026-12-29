@@ -7,7 +7,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import ReviewError, processes, sandbox
+from . import ReviewError, lessons, processes, sandbox
 from .checkout import INSTALLED_DEPENDENCIES
 
 MAX_HUNCHES = 8
@@ -26,6 +26,8 @@ def shape(**fields):
 HUNCHES = shape(hunches={"type": "array", "items": shape(
     file=TEXT, side={"type": "string", "enum": ["L", "R"]}, line={"type": "integer"},
     title=TEXT, claim=TEXT, trigger=TEXT)})
+HUNCHES_WITH_LESSONS = shape(hunches={"type": "array", "items": shape(
+    **HUNCHES["properties"]["hunches"]["items"]["properties"], lesson=TEXT)})
 PROOF = shape(real={"type": "boolean"}, reason=TEXT, test_path=TEXT, test_code=TEXT, command=TEXT)
 VERDICT = shape(proven={"type": "boolean"}, reason=TEXT)
 REPEAT = shape(repeat={"type": "boolean"})
@@ -115,6 +117,19 @@ Set `repeat` to true if one fix for a bug already reported would clearly fix thi
 Answer from the text above. You don't need to read any files.
 """
 
+# Added to FIND and DISPROVE only when there are lessons, and left out of PROMPTS: a new lesson
+# shouldn't make every saved review start again.
+LOOK_FOR = """
+The person running this review says bugs like these were missed in this project before:
+{lessons}
+Look for each of them as well as everything else. They prove nothing: list a hunch only if this change could really have the bug. In `lesson`, put the ID of the one that led you to a hunch, or leave it empty.
+"""
+
+DOUBT = """
+The person running this review gave these reasons why earlier suspicions about these files were wrong:
+{lessons}
+They may not apply here. Don't set `real` to false because of one unless the project's code shows that it holds for this suspicion too.
+"""
 
 # Changes whenever the instructions above do, so that an old review isn't mistaken for a new one.
 PROMPTS = hashlib.sha256("".join([FIND, DISPROVE, RETRY, JUDGE, SAME]).encode()).hexdigest()[:12]
@@ -198,10 +213,14 @@ class LimitReached(ReviewError):
 class Review:
     def __init__(self, reviewer, checkout, covered, title, dependencies, log, report,
                  status=lambda text: None, saved=None, save=lambda saved: None, limit=None,
-                 known=()):
+                 known=(), taught=(), count=lambda what, ids: None):
         self.saved = saved or {"calls": 0, "hunches": None, "settled": [], "earlier": None}
         self.known = known
         self.save, self.limit = save, limit
+        chosen = lessons.choose(taught, {file for file, _, _ in covered})
+        self.missed = [lesson for lesson in chosen if lesson["kind"] == "missed"]
+        self.wrong = [lesson for lesson in chosen if lesson["kind"] == "wrong"]
+        self.count = count  # keeps how useful each lesson was
         self.calls, self.counting = 0, threading.Lock()
         self.reviewer, self.checkout, self.covered = reviewer, checkout, covered
         self.title, self.dependencies = title, dependencies
@@ -241,10 +260,17 @@ class Review:
                 self.checkout.hidden[:30])
         self.log("Reading the change")
         self.status(f"{self.reviewer.label} is reading the change")
-        hunches = self.ask(FIND.format(title=self.title, limit=MAX_HUNCHES, hidden=hidden),
-                           HUNCHES)["hunches"][:MAX_HUNCHES]
+        prompt, schema = FIND.format(title=self.title, limit=MAX_HUNCHES, hidden=hidden), HUNCHES
+        if self.missed:
+            prompt += LOOK_FOR.format(lessons=lessons.as_list(self.missed))
+            schema = HUNCHES_WITH_LESSONS
+        hunches = self.ask(prompt, schema)["hunches"][:MAX_HUNCHES]
         self.saved["hunches"] = hunches
         self.save(self.saved)
+        used = self.missed + (self.wrong if hunches else [])
+        if used:
+            self.log("Lessons used: " + ", ".join(lesson["id"] for lesson in used))
+            self.count("used", [lesson["id"] for lesson in used])
         return hunches
 
     def run(self):
@@ -275,6 +301,8 @@ class Review:
                           "why": problem or why, "notes": notes, "bug": finding}
                 settled.append(ending)
                 self.save(self.saved)
+                if finding and finding.get("lesson"):
+                    self.count("proven", [finding["lesson"]])
                 self.settle(ending, findings)
                 self.status(f"Checking {done} of {len(hunches)}")
         except BaseException:
@@ -351,12 +379,13 @@ class Review:
     def prove(self, hunch, notes):
         """Returns (finding, None) or (None, why it was dropped)."""
         retry, why = "", ""
+        doubt = DOUBT.format(lessons=lessons.as_list(self.wrong)) if self.wrong else ""
         for _ in range(ATTEMPTS):
             missing = None
             marker = "BUG-SHOWN-" + secrets.token_hex(6)
             proof = self.ask(DISPROVE.format(marker=marker, retry=retry,
                                              commands=installed_commands(self.dependencies),
-                                             **hunch), PROOF)
+                                             **hunch) + doubt, PROOF)
             if not proof["real"]:
                 return None, proof["reason"]
             path = safe_test_path(proof["test_path"], self.checkout.project)

@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from prowl import ReviewError, __version__, agents, cli, memory, post, sandbox, watch
+from prowl import ReviewError, __version__, agents, cli, lessons, memory, post, sandbox, watch
 from prowl.checkout import PullRequest, current_repo, number_diff, strip_tool_config
 from prowl.review import Review, installed_commands, safe_test_path, shows_bug
 
@@ -405,6 +405,39 @@ class Comments(unittest.TestCase):
 
     def test_a_huge_test_still_fits(self):
         self.assertLess(len(post.describe({**self.BUG, "test_code": "x" * 100_000}, 1)), 5000)
+
+
+class Lessons(unittest.TestCase):
+    def lesson(self, text="x", paths=("*",), kind="missed", **counts):
+        return {"id": text[:6], "kind": kind, "text": text, "paths": list(paths), "from": {"number": 1},
+                "used": 0, "proven": 0, "wrong": 0, **counts}
+
+    def test_only_a_few_that_match_are_used_newest_first(self):
+        taught = [self.lesson(str(number) * 6) for number in range(7)]
+        self.assertEqual([lesson["id"][0] for lesson in lessons.choose(taught, {"a.py"})], list("65432"))
+        self.assertEqual(lessons.choose(taught, set()), [])
+        long = [self.lesson("x" * lessons.LONGEST) for _ in range(5)]
+        self.assertLessEqual(sum(len(lesson["text"]) for lesson in lessons.choose(long, {"a"})), lessons.ROOM)
+
+    def test_paths_are_files_folders_or_patterns(self):
+        for path, name, matches in (("a/b.py", "a/b.py", True), ("a", "a/b.py", True), ("a", "ab/c.py", False),
+                                    ("a/*.py", "a/b.py", True), ("a/[id].tsx", "a/[id].tsx", True), ("*", "x", True)):
+            with self.subTest(path):
+                self.assertEqual(lessons.applies(self.lesson(paths=[path]), {name}), matches)
+        for bad in ("/etc", "../x", "", "."):
+            with self.subTest(bad), self.assertRaises(ReviewError):
+                lessons.place(bad)
+
+    def test_one_that_never_helps_is_retired(self):
+        self.assertTrue(lessons.retired(self.lesson(used=10)))
+        self.assertFalse(lessons.retired(self.lesson(used=10, proven=1)))
+        self.assertFalse(lessons.retired(self.lesson(used=10, kind="wrong")))
+        self.assertIn("No longer used", lessons.describe(self.lesson(used=10)))
+
+    def test_a_long_or_empty_one_is_refused(self):
+        for bad in (" ", "x" * (lessons.LONGEST + 1)):
+            with self.assertRaises(ReviewError):
+                lessons.tidy(bad)
 
 
 class Guards(unittest.TestCase):
@@ -1267,6 +1300,49 @@ class WholeReview(unittest.TestCase):
         self.assertEqual((code, len(self.asked)), (2, 5), err)  # find, then disprove and judge twice
         code, out, err = self.review(again=True, hunches=[HUNCH, HUNCH], same=True)
         self.assertEqual((code, out.count("[bug ")), (1, 1), err)
+
+    def prowl(self, *args):
+        """Any other command, about this project."""
+        env = {key: os.path.join(self.root, key) for key in ("FAKE_GH", "FAKE_ANSWERS", "FAKE_LOG")}
+        env["PATH"] = self.bin + os.pathsep + os.environ["PATH"]
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return cli.main([*args, "--repo", "me/shop"]), out.getvalue()
+
+    def test_a_false_alarm_is_not_reported_again_and_teaches_the_disprover(self):
+        self.review()
+        bug = self.saved()["settled"][0]["bug"]["id"]
+        code, out = self.prowl("wrong", bug, "The first price is a {deposit}.")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.review(again=True)[:2], (0, "Nothing to report.\n"))
+        self.assertEqual(self.asked, [])
+        self.push({"shop.py": AFTER + "# more\n"})
+        self.assertEqual(self.review(again=True, hunches=[])[:2], (0, "Nothing to report.\n"))
+        code, _, err = self.review(again=True, args=["--again"])  # a lesson can't drop the same hunch by itself
+        self.assertEqual((code, len(self.asked)), (1, 3), err)
+        self.assertEqual(["is a {deposit}." in entry["prompt"] for entry in self.asked], [False, True, False])
+        self.assertEqual(self.prowl("wrong", bug, "Again")[0], 2)
+        self.assertEqual([lesson["used"] for lesson in lessons.load("me/shop")], [1])
+
+    def test_a_missed_bug_is_looked_for_and_its_lesson_is_scored(self):
+        self.assertEqual(self.prowl("missed", "9", "Totals that skip a {price}", "--file", "shop.py")[0], 0)
+        self.assertEqual(self.prowl("missed", "9", "Elsewhere", "--file", "docs")[0], 0)
+        taught = lessons.load("me/shop")
+        self.commits = self.make_commits(None, None, CLAUDE_SIGNED, None)
+        self.review(again=True, hunches=[{**HUNCH, "lesson": taught[0]["id"]}])
+        self.assertIn("Totals that skip a {price}", self.asked[0]["prompt"])
+        self.assertNotIn("Elsewhere", self.asked[0]["prompt"])
+        self.assertNotIn("Totals that skip", self.asked[1]["prompt"])
+        self.assertEqual([(lesson["used"], lesson["proven"]) for lesson in lessons.load("me/shop")], [(1, 1), (0, 0)])
+        self.review(again=True)  # repeating a finished review isn't another use
+        self.prowl("wrong", self.saved()["settled"][0]["bug"]["id"], "It's meant to")
+        self.assertEqual([(lesson["used"], lesson["wrong"]) for lesson in lessons.load("me/shop")],
+                         [(1, 1), (0, 0), (0, 0)])
+        code, out = self.prowl("lessons")
+        self.assertIn("Used in 1 review, 1 proven, 1 false alarm.", out)
+        self.prowl("lessons", "--remove", taught[0]["id"])
+        self.assertNotIn(taught[0]["id"], self.prowl("lessons")[1])
+        self.assertEqual(self.prowl("lessons", "--remove", taught[0]["id"])[0], 2)
 
     def test_says_so_when_it_cannot_forget(self):
         self.review()

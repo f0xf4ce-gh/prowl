@@ -107,5 +107,21 @@ def bugs(repo):
                 yield review, bug
 
 
+def dismiss(repo, bug_id, why):
+    """The person says this bug is a false alarm, so no saved review reports it any more."""
+    for review in everything(repo):
+        before = json.dumps(review)
+        for settled in review["settled"]:
+            if settled["bug"] and settled["bug"]["id"] == bug_id:
+                settled.update(result="dropped", why=f"you said it's a false alarm: {why}", bug=None,
+                               false_alarm=settled["bug"])
+        if review["earlier"]:
+            review["earlier"] = [check for check in review["earlier"] if check["bug"]["id"] != bug_id]
+        if json.dumps(review) != before:
+            when = os.stat(path(review))
+            save(review)
+            os.utime(path(review), ns=(when.st_atime_ns, when.st_mtime_ns))  # reviews are read newest first
+
+
 def forget(repo):
     shutil.rmtree(folder(repo))

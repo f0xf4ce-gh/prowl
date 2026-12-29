@@ -163,7 +163,36 @@ It runs their saved tests on the newest code and says "Fixed", "Still there" or 
 
 `prowl pr` does this too. It reports a bug from an earlier look at the same pull request if it's still there, and one from another pull request if this change brings it back. If it can't tell, the review is incomplete. `--again` skips the earlier bugs of the same pull request.
 
-To delete everything saved about the project you're in, or one you name with `--repo`:
+### Teach it about your project
+
+If a reported bug is a false alarm, give its ID and say why:
+
+```bash
+prowl wrong 3f9a1c "Prices are always sorted before this is called."
+```
+
+If a review missed a bug, name the pull request that added it, and say what to look for and where:
+
+```bash
+prowl missed 42 "Totals that leave out the first or last price." --file src/shop.py
+```
+
+Prowl saves your words as a lesson, for that project only.
+
+- **After `wrong`**, that bug isn't reported again, and later reviews hear your reason when they try to disprove a suspicion. It doesn't change anything on GitHub.
+- **After `missed`**, later reviews look for that kind of bug.
+- **A lesson is only a hint.** Every bug still needs a failing test, and the AI is told to check that a lesson applies.
+- `--file` can be a file, a folder or a pattern like `'src/*.py'`, and can be repeated. `wrong` uses the bug's own file unless you say otherwise.
+- A lesson is used only when a matching file changes. A review uses the newest 5 at most.
+- A lesson from `missed` is dropped after 10 reviews if it hasn't led to a proven bug.
+- Only you can add lessons. Prowl never makes one from a pull request or a comment.
+- Lessons are kept on your computer, and sent to the AI that reviews.
+
+`prowl lessons` shows them, with how often each was used. `prowl lessons --remove ID` deletes one. That doesn't bring back a bug you marked as wrong, but `prowl pr 42 --again` looks at everything afresh.
+
+### Delete what it saved
+
+To delete everything saved about the project you're in, or one you name with `--repo`, including lessons:
 
 ```bash
 prowl forget
@@ -255,7 +284,7 @@ A pull request can be hostile, so:
 - The reviewer can only read. Claude gets only `Read`, `Grep` and `Glob`, with `--restricted`, `--safe-mode` and no MCP tools or settings. Gemini (`agy`) runs in `--sandbox` with `read_file` allowed only in the review folder and commands, writes, URLs, MCP tools and shared temporary folders denied. Codex reads by running shell commands, so it's held to a permission profile (`permissions.prowl`): it can read system files and the copy, but not your home folder, shared temporary folders or other disks, with no writes, no network, a clean shell environment and disabled skills and plugins. Codex enforces this with its own sandbox (`sandbox-exec` on a Mac, `bwrap` on Linux).
 - Tests run in a sandbox (`sandbox-exec` on a Mac, `bwrap` on Linux) inside a separate folder beside the review copy, so an AI reading the review copy can't reach files a running test creates. Tests have no network, a clean environment with no tokens or secrets, a 1 GB file-size limit, a 3-minute timeout, and no access to your home folder apart from installed language toolchains and read-only links to your project's installed packages.
 - Terminal control codes are stripped from pull request and AI text before printing.
-- Prowl has no server of its own. Code goes only to the AI tool you chose.
+- Prowl has no server of its own. Code and your lessons go only to the AI tool you chose.
 
 ## Limits
 
