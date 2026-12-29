@@ -1375,6 +1375,13 @@ class WholeReview(unittest.TestCase):
                     asked, = map(json.loads, file)  # one call
                 self.assertIn("Totals that skip a price", asked["prompt"])
                 self.assertEqual([lesson["used"] for lesson in lessons.load("me/shop")], [0])
+        self.git("checkout", "-q", "--orphan", "both")
+        self.review(hunches=[{**HUNCH, "title": "Another", "lesson": ""}, {**HUNCH, "lesson": "abc123"}],
+                    proof={**PROOF, "real": False})
+        self.later_fix()
+        with mock.patch("prowl.lessons.secrets.token_hex", return_value="abc123"):
+            _, out = self.prowl("missed", "1", "Totals", "--file", "shop.py", "--fix", "2")
+        self.assertIn(HUNCH["title"], out)  # the one the lesson led to, though both fit
         code, out = self.prowl("missed", "1", "Docs", "--file", "docs", "--fix", "2")
         self.assertEqual((code, "The lesson is saved, but" in out, "didn't change docs" in out), (2, True, True), out)
         self.assertEqual(self.prowl("missed", "1", "x", "--file", "docs", "--fix", "2", "--no-check")[0], 0)

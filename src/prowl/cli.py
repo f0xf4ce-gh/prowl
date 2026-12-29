@@ -411,6 +411,7 @@ def suspects_it_now(repo, number, fix, lesson):
             raise ReviewError(f"pull request {number} didn't change {' or '.join(lesson['paths'])}.")
         print(f"Checking it: {reviewer.name} is rereading pull request {number}.", file=sys.stderr, flush=True)
         hunches = [hunch for hunch in job.find() if (hunch["file"], hunch["side"], hunch["line"]) in job.covered]
+        hunches.sort(key=lambda hunch: hunch["lesson"] != lesson["id"])  # name one it led to, if any fits
         read = [lines(job.checkout.project if hunch["side"] == "R" else job.checkout.before, hunch["file"])
                 for hunch in hunches]
     with workspace() as work:  # fetched only now, so the AI couldn't see the fix
