@@ -1,6 +1,6 @@
 # Prowl guide
 
-Prowl is an early command-line tool that reviews one GitHub pull request at a time, from your terminal.
+Prowl is an early command-line tool that reviews GitHub pull requests. You run it from your terminal, or on a Mac [let it work on its own](#let-it-work-on-its-own).
 
 ## Set it up
 
@@ -83,7 +83,7 @@ If you do choose a model, a short name like `claude:opus` or `agy:neon` moves to
 
 Prowl never uses or suggests an AI that isn't on your list unless you name one with `--reviewer`. If you have no list, it picks one that didn't write the change when it can. Your choice is saved in Git's settings on your computer (`prowl.reviewer`), so nothing is added to your project's files.
 
-Prowl only runs when you, or something you set up, runs it. There's no list of projects to manage.
+Prowl only runs when you, or something you set up, runs it. It reviews by itself only in projects where you turn that on.
 
 ### Update or uninstall
 
@@ -103,7 +103,7 @@ Go to your own project, with its packages installed as usual, and give Prowl a p
 prowl pr 42
 ```
 
-Without a number, it reviews the pull request of the branch you're on. It takes from under a minute to several minutes, prints each bug as soon as it's proven, and otherwise prints "Nothing to report." It never changes your branch or files, and it posts to GitHub only if you add `--post`.
+Without a number, it reviews the pull request of the branch you're on. It takes from under a minute to several minutes, prints each bug as soon as it's proven, and otherwise prints "Nothing to report." It never changes your branch or files, and it posts to GitHub only if you add `--post`, here or to `prowl watch on`.
 
 | Option | What it does |
 |---|---|
@@ -230,7 +230,7 @@ Other people see these comments, and you don't check them first. A failing test 
 | `prowl watch` | Shows what it's watching, what it found and how many AI calls it used today |
 | `prowl watch on` | Watches the project you're in. Choose an AI first, with `prowl use` |
 | `prowl watch on --post` | Also comments with each bug it proves in this project. `prowl watch on` goes back to only showing you |
-| `prowl watch on --daily-calls 100` | Changes the limit on AI calls a day, for all projects together (60 at first) |
+| `prowl watch on --daily-calls 100` | Changes the limit on AI calls a day, for all projects together (60 at first). Add `--post` too if this project should keep commenting |
 | `prowl watch off` | Stops watching this project. Add `--repo owner/name` if you're not in it |
 | `prowl watch pause`, `prowl watch resume` | Stops and restarts everything |
 
@@ -263,9 +263,11 @@ With `--json`, progress goes to stderr and stdout gets one JSON object, even whe
 | `result` | `bugs`, `nothing_proven`, `incomplete`, `failed` or `stopped` |
 | `message` | Why it failed |
 | `pull_request`, `reviewer` | The pull request's link, and the AI that reviewed, with its model and thinking level if you set them, like `claude:opus:high` |
+| `head` | The commit it reviewed |
 | `since` | The commit this was compared with, if it only covered what's new |
 | `calls` | How many times this run asked the AI |
 | `bugs` | Each proven bug: its ID, place, whether it was seen before and in which pull request, title, reason, test and command |
+| `fixed` | Bugs proven earlier in this pull request that are fixed now: each one's ID, file and title |
 | `posted` | The link to what was posted with `--post` |
 | `dropped` | Hunches that weren't proven, and why. They aren't findings, but can be worth a look |
 | `unchecked` | Hunches that couldn't be tested, and why |

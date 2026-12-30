@@ -6,6 +6,7 @@ Prowl reviews a GitHub pull request from your terminal, using the AI tools and p
 
 - **Quiet.** No style comments, scores or summaries.
 - **Your choice of AI.** List the ones you prefer with `prowl use`, and change it any time. When it can, Prowl picks one that didn't write the change.
+- **It learns.** Tell it about a false alarm or a missed bug, and it remembers for that project.
 - **Local.** There is no Prowl server. Code goes only to the AI tool you choose, and tests run in a sandbox with no network.
 
 **Status:** early. Expect rough edges, and see the [roadmap](ROADMAP.md) for what's next.
@@ -58,7 +59,13 @@ Then go to one of your projects and review a pull request:
 prowl pr 42
 ```
 
-AI agents and scripts can add `--json`. [The guide](docs/guide.md) covers choosing an AI, agents, options, updating, fixing problems, how it works and safety.
+On a Mac, it can also review new pull requests in a project by itself. It only shows you what it finds, unless you add `--post` to let it comment on GitHub:
+
+```bash
+prowl watch on
+```
+
+AI agents and scripts can add `--json`. [The guide](docs/guide.md) covers choosing an AI, comments, teaching it, agents, options, updating, fixing problems, how it works and safety.
 
 ## Limits
 
