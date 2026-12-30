@@ -125,7 +125,8 @@ def post(repo, number, head, since, bugs, fixed):
         thread = next((comment["id"] for comment in comments if mark(bug) in comment["body"]), None)
         if thread and mark(bug, ":fixed") not in said:
             say(f"{pull}/comments/{thread}/replies",
-                {"body": f"Fixed in {head[:7]}: the test passes now.\n{mark(bug, ':fixed')}"})
+                {"body": f"Fixed in {head[:7]}: the test passes now.\n\n"
+                         f"<sub>Automated reply by [Prowl]({HOME}).</sub>\n{mark(bug, ':fixed')}"})
     bugs = [bug for bug in bugs if mark(bug) not in said]
     if not bugs:
         return None

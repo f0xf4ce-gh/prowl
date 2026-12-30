@@ -790,7 +790,9 @@ class WholeReview(unittest.TestCase):
         for _ in range(2):
             self.review(again=True, hunches=[], args=["--post"])
             self.assertEqual([post["path"] for post in self.posts()[1:]], ["repos/me/shop/pulls/1/comments/1/replies"])
-        self.assertIn(f"Fixed in {self.commits[1][:7]}", self.posts()[1]["data"]["body"])
+        reply = self.posts()[1]["data"]["body"]
+        self.assertIn(f"Fixed in {self.commits[1][:7]}", reply)
+        self.assertIn("Automated", reply)
 
     def post_as(self, *name):
         self.review(hunches=[])  # to set up the stand-in for `gh`
