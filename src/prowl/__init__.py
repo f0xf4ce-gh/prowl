@@ -1,6 +1,6 @@
 import re
 
-__version__ = "0.4.0"  # pyproject.toml reads this.
+__version__ = "0.4.1"  # pyproject.toml reads this.
 NAME = "prowl"  # The command's name. pyproject.toml has it too.
 
 
