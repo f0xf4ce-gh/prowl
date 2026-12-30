@@ -1,4 +1,5 @@
-"""Reviews pull requests by itself, in the projects the person turned it on for. Posts nothing."""
+"""Reviews pull requests by itself, in the projects the person turned it on for.
+Comments only where they asked for that too."""
 import contextlib
 import datetime
 import fcntl
@@ -11,6 +12,7 @@ import tempfile
 import time
 
 from . import NAME, ReviewError, agents, memory
+from . import post as github
 from .checkout import current_repo, gh, run
 from .doctor import names
 
@@ -90,7 +92,7 @@ def stop_job():
         os.remove(plist())
 
 
-def turn_on(daily_calls):
+def turn_on(daily_calls, post=False):
     if sys.platform != "darwin":
         raise ReviewError("Watching only works on a Mac so far.")
     command = os.path.abspath(sys.argv[0])
@@ -99,16 +101,21 @@ def turn_on(daily_calls):
     chosen = agents.chosen()
     if not chosen:
         raise ReviewError(f"Choose which AI reviews first, like `{NAME} use claude`.")
+    account = github.account() if post else None
+    if account:
+        github.signed_in_as(account)  # better to hear now that it's signed out
     repo = current_repo()
     folder = run(["git", "rev-parse", "--show-toplevel"]).strip()
     choice = settings()
-    choice["repos"][repo] = {"folder": folder}
+    choice["repos"][repo] = {"folder": folder, "post": post}
     choice["daily_calls"] = daily_calls or choice["daily_calls"]
     store("watch.json", choice)
     start_job(command)
+    posting = f"It comments on pull requests with each bug it proves, from {account or 'your own GitHub account'}." \
+        if post else "Nothing is posted."
     print(f"Watching {repo}. It reviews pull requests from the project's owner, members and "
           f"collaborators with {names(chosen)}, using up to {choice['daily_calls']} AI calls a day in all.\n"
-          f"Nothing is posted. To see what it found, run `{NAME} watch`. To stop, run `{NAME} watch off` here.")
+          f"{posting} To see what it found, run `{NAME} watch`. To stop, run `{NAME} watch off` here.")
     if choice["paused"]:
         print(f"Everything is paused. Start again with `{NAME} watch resume`.")
 
@@ -139,15 +146,26 @@ def pause(paused):
 # What it did
 
 def describe(seen):
-    if seen["result"] == "bugs":
-        return "\n".join([f"{len(seen['bugs'])} bug{'s' if len(seen['bugs']) > 1 else ''} proven"]
-                         + [f"      [bug {bug['id']}] {bug['file']}: {bug['title']}" for bug in seen["bugs"]])
-    if seen["result"] == "nothing_proven":
-        return "nothing proven"
     if not seen["result"]:
         return "waiting"
-    after = "won't try again until it changes" if seen["tries"] >= TRIES else "will try again"
-    return f"{seen['result']}, {after}" + (f"\n      {seen['message']}" if seen["message"] else "")
+
+    def after(tries):
+        return "won't try again until it changes" if tries >= TRIES else "will try again"
+    count = f"{len(seen['bugs'])} bug{'s' if len(seen['bugs']) > 1 else ''} proven"
+    if seen["result"] == "bugs":
+        lines = [count]
+    elif seen["result"] == "nothing_proven":
+        lines = ["nothing proven"]
+    else:
+        lines = [f"{seen['result']}, {after(seen['tries'])}"] + [f"      {seen['message']}"] * bool(seen["message"])
+        lines += [f"      {count}, not posted:"] * bool(seen["bugs"])
+    lines += [f"      [bug {bug['id']}] {bug['file']}: {bug['title']}" for bug in seen["bugs"]]
+    if seen.get("posted"):
+        lines.append(f"      Posted: {seen['posted']}")
+    unsent = seen.get("unsent")
+    if unsent and unsent["problem"]:
+        lines.append(f"      Couldn't post, {after(unsent['tries'])}: {unsent['problem']}")
+    return "\n".join(lines)
 
 
 def status():
@@ -157,8 +175,10 @@ def status():
     lines = ["Paused." if choice["paused"] else "Watching:"]
     for repo, saved in choice["repos"].items():
         problem = state["problems"].get(repo)
-        lines.append(f"  {repo}  {saved['folder']}" + (f"\n    Couldn't check it: {problem}" if problem else ""))
-    lines.append(f"AI calls today: {state['used']} of {choice['daily_calls']}. Nothing is posted to GitHub.")
+        lines.append(f"  {repo}  {saved['folder']}\n    "
+                     + ("Comments on GitHub" if saved.get("post") else "Only shows you, posts nothing")
+                     + (f"\n    Couldn't check it: {problem}" if problem else ""))
+    lines.append(f"AI calls today: {state['used']} of {choice['daily_calls']}.")
     recent = sorted(state["seen"].items(), key=lambda item: item[1]["at"], reverse=True)[:10]
     for key, seen in recent:
         lines += ["", f"  {key}  {seen['title']}", f"    {describe(seen)}"]
@@ -198,6 +218,27 @@ def review(repo, number, folder, calls):
             return {"result": "failed", "message": "It stopped without an answer.", "calls": calls, "bugs": []}
 
 
+def share(repo, number, seen):
+    """Comment with what a finished review proved, if the person still wants that. Asks no AI."""
+    unsent, choice = seen.get("unsent"), settings()  # read again, because they may have changed it during the review
+    if not unsent or choice["paused"]:
+        return
+    if not choice["repos"].get(repo, {}).get("post"):
+        seen["unsent"] = None
+        return
+    if unsent["tries"] >= TRIES or time.time() < unsent["next"]:
+        return
+    alarms = {settled["false_alarm"]["id"] for review in memory.everything(repo) for settled in review["settled"]
+              if settled.get("false_alarm")}  # they may have run `prowl wrong` since
+    try:
+        seen["posted"] = github.post(repo, number, unsent["head"], unsent["since"],
+                                     [bug for bug in unsent["bugs"] if bug["id"] not in alarms], unsent["fixed"])
+        seen["unsent"] = None
+    except (ReviewError, OSError) as problem:
+        unsent.update(problem=str(problem), tries=unsent["tries"] + 1,
+                      next=time.time() + EVERY * 2 ** unsent["tries"])
+
+
 def look(repo, saved, choice, state):
     """Check one project, and review what's due."""
     for pull in gh(f"repos/{repo}/pulls?state=open&sort=updated&direction=desc&per_page=100"):
@@ -209,6 +250,8 @@ def look(repo, saved, choice, state):
                 continue
             seen = state["seen"][key] = {"head": pull["head"]["sha"], "title": pull["title"], "first": now, "at": now,
                                          "result": None, "message": "", "bugs": [], "tries": 0, "next": 0}
+        if not pull["draft"]:
+            share(repo, pull["number"], seen)  # what couldn't be posted last time
         calls = choice["daily_calls"] - state["used"]
         if not due(pull, seen, now) or calls < min(ENOUGH, choice["daily_calls"]):
             continue
@@ -221,6 +264,12 @@ def look(repo, saved, choice, state):
         seen.update(result=outcome["result"], message=outcome["message"], at=time.time(),
                     next=time.time() + 30 * 60 * 2 ** (seen["tries"] - 1),
                     bugs=[{key: bug[key] for key in ("id", "file", "title")} for bug in outcome["bugs"]])
+        # Only a finished review comments. Kept until it's posted, so a lost connection doesn't lose it.
+        if outcome["result"] in ("bugs", "nothing_proven") and (outcome["bugs"] or outcome["fixed"]):
+            seen["unsent"] = {**{key: outcome[key] for key in ("head", "since", "bugs", "fixed")},
+                              "tries": 0, "next": 0, "problem": ""}
+        store("watched.json", state)
+        share(repo, pull["number"], seen)
         store("watched.json", state)
         if settings()["paused"] or repo not in settings()["repos"]:
             return

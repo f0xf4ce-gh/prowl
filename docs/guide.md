@@ -217,12 +217,19 @@ cd ~/my-project
 prowl watch on
 ```
 
-It only shows you what it finds. **It posts nothing to GitHub.**
+It only shows you what it finds. **It posts nothing to GitHub** unless you ask for that. Once you're happy with what it finds, let it comment there:
+
+```bash
+prowl watch on --post
+```
+
+Other people see these comments, and you don't check them first. A failing test can still rest on a wrong idea of what the code should do.
 
 | Command | What it does |
 |---|---|
 | `prowl watch` | Shows what it's watching, what it found and how many AI calls it used today |
 | `prowl watch on` | Watches the project you're in. Choose an AI first, with `prowl use` |
+| `prowl watch on --post` | Also comments with each bug it proves in this project. `prowl watch on` goes back to only showing you |
 | `prowl watch on --daily-calls 100` | Changes the limit on AI calls a day, for all projects together (60 at first) |
 | `prowl watch off` | Stops watching this project. Add `--repo owner/name` if you're not in it |
 | `prowl watch pause`, `prowl watch resume` | Stops and restarts everything |
@@ -232,6 +239,9 @@ It only shows you what it finds. **It posts nothing to GitHub.**
 - It only reviews pull requests from the project's owner, members and collaborators. Otherwise a stranger could use up your plan and run tests on your Mac. To review someone else's, run `prowl pr` yourself.
 - It starts a review only if at least 30 of the day's calls are left, or a whole day's if your limit is lower.
 - If a review fails, for example because you've reached your plan's limit, it tries up to 3 more times, waiting longer each time.
+- With `--post`, comments work [as they do for `prowl pr --post`](#comment-on-the-pull-request), from the same account. Only a finished review comments. One that failed or is incomplete shows up in `prowl watch` instead.
+- It doesn't post what it found before you added `--post`. For that, run `prowl pr 42 --post`.
+- If posting fails, it tries up to 3 more times, without reviewing again.
 - Tests use the packages installed in the copy of the project where you ran `prowl watch on`. macOS may not let it read projects in Desktop, Documents or Downloads.
 - Before you uninstall Prowl, turn it off in every project.
 

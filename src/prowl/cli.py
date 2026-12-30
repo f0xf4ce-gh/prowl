@@ -193,6 +193,7 @@ def review(args, outcome):
     outcome["pull_request"] = f"https://github.com/{repo}/pull/{number}"
     allowed = agents.chosen()
     pr = PullRequest(repo, number)
+    outcome["head"] = pr.head
     wrote = {args.wrote} - {"person"} if args.wrote else agents.authors(pr)
     options = agents.candidates(wrote, args.reviewer, allowed)
     remembered = {ai.spec: memory.new(pr, ai.spec, PROMPTS) for ai in options}
@@ -266,8 +267,9 @@ def review(args, outcome):
         return NOTHING
 
     outcome["dropped"], outcome["unchecked"] = job.dropped, job.unchecked
+    outcome["fixed"] = fixed_in(job.saved["earlier"], number)
     if args.post:
-        share(repo, number, pr.head, saved["since"], job.saved["earlier"], outcome)
+        share(repo, number, pr.head, saved["since"], outcome)
     if job.dropped:
         count = len(job.dropped)
         text = f"{count} unproven hunch{'es' if count > 1 else ''} dropped."
@@ -292,11 +294,16 @@ def review(args, outcome):
     return FOUND if findings else NOTHING
 
 
-def share(repo, number, head, since, checks, outcome):
+def fixed_in(checks, number):
+    """This pull request's own earlier bugs that are fixed now."""
+    return [{key: check["bug"][key] for key in ("id", "file", "title")} for check in checks
+            if check["result"] == "fixed" and check["bug"]["number"] == number]
+
+
+def share(repo, number, head, since, outcome):
     """Post what was proven. If that fails, the review itself still stands."""
-    fixed = [check["bug"] for check in checks if check["result"] == "fixed" and check["bug"]["number"] == number]
     try:
-        outcome["posted"] = github.post(repo, number, head, since, outcome["bugs"], fixed)
+        outcome["posted"] = github.post(repo, number, head, since, outcome["bugs"], outcome["fixed"])
         if outcome["posted"]:
             print(f"Posted: {outcome['posted']}", file=sys.stderr)
         elif outcome["bugs"]:
@@ -324,7 +331,7 @@ def recheck_command(args):
         why = f" ({check['why']})" if check["why"] else ""
         print(clean(f"{says:<13}[bug {check['bug']['id']}] {check['bug']['file']}: {check['bug']['title']}{why}"))
     if args.post:
-        share(repo, number, pr.head, None, checks, new_outcome())
+        share(repo, number, pr.head, None, {**new_outcome(), "fixed": fixed_in(checks, number)})
     results = {check["result"] for check in checks}
     return FOUND if "still there" in results else FAILED if "unchecked" in results else NOTHING
 
@@ -458,8 +465,8 @@ def show_lessons(args):
 
 
 def new_outcome():
-    return {"result": "failed", "message": "", "pull_request": None, "reviewer": None, "since": None, "calls": 0,
-            "bugs": [], "dropped": [], "unchecked": [], "posted": None}
+    return {"result": "failed", "message": "", "pull_request": None, "reviewer": None, "head": None, "since": None,
+            "calls": 0, "bugs": [], "fixed": [], "dropped": [], "unchecked": [], "posted": None}
 
 
 def review_as_json(args):
@@ -526,13 +533,17 @@ def main(argv=None):
     again.add_argument("number", nargs="?", help="its number or link; default: the branch you're on")
     again.add_argument("--repo", metavar="OWNER/NAME", help="default: the project you're in")
     watching = commands.add_parser("watch", help="review pull requests by itself in a project you choose",
-                                   description="Review new pull requests by itself. Nothing is posted to GitHub. "
-                                               "With nothing, shows what it's watching and what it found.")
+                                   description="Review new pull requests by itself. Nothing is posted to GitHub "
+                                               "unless you add --post. With nothing, shows what it's watching and "
+                                               "what it found.")
     watching.add_argument("do", nargs="?", choices=["on", "off", "pause", "resume", "run"],
                           help="on or off: the project you're in. pause or resume: everything. "
                                "run: check once now, as the background job does")
     watching.add_argument("--daily-calls", type=at_least_one, metavar="N",
                           help=f"with on: AI calls a day, for all projects together (default {watch.DAILY_CALLS})")
+    watching.add_argument("--post", action="store_true",
+                          help="with on: comment on pull requests here with each proven bug. "
+                               "Without it, `on` only shows you")
     watching.add_argument("--repo", metavar="OWNER/NAME", help="with off: a project you're not in")
     again.add_argument("--post", action="store_true", help="reply to Prowl's own comments about bugs that are fixed")
     poster = commands.add_parser("post-as", help="choose which GitHub account comments",
@@ -586,7 +597,9 @@ def main(argv=None):
         if args.what == "recheck":
             return recheck_command(args)
         if args.what == "watch":
-            {"on": lambda: watch.turn_on(args.daily_calls), "off": lambda: watch.turn_off(args.repo),
+            if args.post and args.do != "on":
+                raise ReviewError(f"--post goes with `{NAME} watch on`.")
+            {"on": lambda: watch.turn_on(args.daily_calls, args.post), "off": lambda: watch.turn_off(args.repo),
              "pause": lambda: watch.pause(True), "resume": lambda: watch.pause(False), "run": watch.run_once,
              None: lambda: print(clean(watch.status()))}[args.do]()
             return NOTHING

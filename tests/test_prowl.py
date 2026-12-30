@@ -270,7 +270,8 @@ class Watching(unittest.TestCase):
         use_empty_memory(self, self.root)
         use_empty_git_settings(self, self.root)
         self.now, self.pulls, self.reviews = 1_000_000, [self.pull()], []
-        self.outcome = {"result": "nothing_proven", "message": "", "calls": 5, "bugs": []}
+        self.outcome = {"result": "nothing_proven", "message": "", "calls": 5, "head": "a", "since": None, "bugs": [],
+                        "fixed": []}
         for patch in (mock.patch.object(watch, "gh", side_effect=lambda path: self.pulls),
                       mock.patch.object(watch, "review", side_effect=self.review),
                       mock.patch.object(watch.time, "time", side_effect=lambda: self.now),
@@ -375,11 +376,93 @@ class Watching(unittest.TestCase):
 
     def test_shows_the_bugs_it_would_report(self):
         self.prowl("on")
-        self.outcome = {"result": "bugs", "message": "", "calls": 3,
-                        "bugs": [{"id": "abc123", "file": "shop.py", "title": "Bad\x1b[2J", "line": 2}]}
-        self.later(0)
-        self.later(10)
+        self.finds_a_bug("Bad\x1b[2J")
+        with mock.patch.object(post, "post") as posted:
+            self.later(0)
+            self.later(10)
+            self.prowl("on", "--post")  # what it found before isn't posted now
+            self.later(60)
+        posted.assert_not_called()
         self.assertIn("1 bug proven\n      [bug abc123] shop.py: Bad[2J", self.prowl()[1])
+
+    def finds_a_bug(self, title="Bad"):
+        self.outcome.update(result="bugs", bugs=[{"id": "abc123", "file": "shop.py", "title": title, "line": 2}])
+
+    def test_comments_only_where_told_to(self):
+        self.finds_a_bug()
+        self.assertIn("from your own GitHub account", self.prowl("on", "--post")[1])
+        self.here = "me/other"
+        self.assertIn("Nothing is posted", self.prowl("on")[1])
+        with mock.patch.object(post, "post", return_value="https://x/1") as posted:
+            self.later(0)
+            self.assertEqual([self.later(10), self.later(60)], [2, 0])
+        posted.assert_called_once_with("Me/shop", 1, "a", None, self.outcome["bugs"], [])
+        self.assertIn("Posted: https://x/1", self.prowl()[1])
+        self.assertEqual(self.prowl("off", "--post")[0], 2)
+
+    def test_comments_only_after_a_finished_review(self):
+        self.prowl("on", "--post", "--daily-calls", "1000")
+        self.finds_a_bug()
+        with mock.patch.object(post, "post", return_value=None) as posted:
+            for number, result in enumerate(("incomplete", "failed", "stopped"), 1):
+                self.pulls, self.outcome["result"] = [self.pull(number)], result
+                self.later(0)
+                self.assertEqual(self.later(10), 1)
+            self.pulls, self.outcome = [self.pull(9)], {**self.outcome, "result": "nothing_proven", "bugs": []}
+            self.later(0)
+            self.assertEqual(self.later(10), 1)
+            posted.assert_not_called()
+            self.assertIn("1 bug proven, not posted:\n      [bug abc123]", self.prowl()[1])
+            self.pulls, self.outcome["fixed"] = [self.pull(10)], [{"id": "abc123"}]  # which gets a reply
+            self.later(0)
+            self.later(10)
+            posted.assert_called_once()
+
+    def test_tries_again_to_post_without_reviewing_again(self):
+        self.prowl("on", "--post")
+        self.finds_a_bug()
+        self.later(0)
+        with mock.patch.object(post, "post", side_effect=ReviewError("no internet")) as posted:
+            self.assertEqual(self.later(10), 1)
+            self.assertIn("Couldn't post, will try again: no internet", self.prowl()[1])
+            self.assertEqual([self.later(m) for m in (4, 1, 10, 20, 999)], [0] * 5)
+            self.assertEqual(posted.call_count, watch.TRIES)
+        self.assertIn("Couldn't post, won't try again until it changes", self.prowl()[1])
+
+    def test_changing_your_mind_during_a_review_stops_the_comment(self):
+        self.finds_a_bug()
+        found = self.outcome
+        for number, (during, after, count) in enumerate(((["on"], ["on"], 0), (["off"], ["on", "--post"], 0),
+                                                         (["pause"], ["resume"], 1)), 1):
+            with self.subTest(during), mock.patch.object(post, "post", return_value="x") as posted:
+                self.prowl("on", "--post", "--daily-calls", "1000")
+                self.pulls = [self.pull(number)]
+                self.later(0)
+                with mock.patch.object(watch, "review", side_effect=lambda *_: self.prowl(*during) and found):
+                    self.later(10)
+                posted.assert_not_called()
+                self.prowl(*after)
+                self.later(60)
+                self.assertEqual(posted.call_count, count)
+
+    def test_a_false_alarm_waiting_to_be_posted_is_not(self):
+        self.prowl("on", "--post")
+        self.finds_a_bug()
+        self.later(0)
+        with mock.patch.object(post, "post", side_effect=ReviewError("no internet")):
+            self.later(10)
+        with mock.patch.object(memory, "everything",
+                               return_value=[{"settled": [{"false_alarm": {"id": "abc123"}}, {}]}]), \
+                mock.patch.object(post, "post", return_value=None) as posted:
+            self.later(5)
+        self.assertEqual(posted.call_args[0][4], [])
+
+    def test_will_not_comment_as_an_account_that_is_signed_out(self):
+        subprocess.check_call(["git", "config", "--global", "prowl.account", "signed-out"])
+        with mock.patch.object(post, "run", side_effect=ReviewError("no")):
+            code, out = self.prowl("on", "--post")
+        self.assertEqual((code, watch.settings()["repos"]), (2, {}))
+        self.assertIn("isn't signed in as signed-out", out)
 
 
 class Comments(unittest.TestCase):
@@ -762,6 +845,7 @@ class WholeReview(unittest.TestCase):
                     [arg.replace("from prowl.cli", start) for arg in args], **options)):
             outcome = watch.review("me/shop", 1, project, 9)
         self.assertEqual((outcome["result"], outcome["calls"], len(outcome["bugs"])), ("bugs", 0, 1), outcome)
+        self.assertEqual((outcome["head"], outcome["fixed"]), (self.commits[1], []))
 
     def posts(self):
         path = os.path.join(self.root, "FAKE_GH.posts")
