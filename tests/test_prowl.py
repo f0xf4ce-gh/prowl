@@ -275,7 +275,7 @@ class Watching(unittest.TestCase):
         for patch in (mock.patch.object(watch, "gh", side_effect=lambda path: self.pulls),
                       mock.patch.object(watch, "review", side_effect=self.review),
                       mock.patch.object(watch.time, "time", side_effect=lambda: self.now),
-                      mock.patch.object(watch, "launchctl", return_value=mock.Mock(returncode=0)),
+                      mock.patch.object(watch, "launchctl", side_effect=self.launchctl),
                       mock.patch.object(watch, "plist", return_value=os.path.join(self.root, "agents", "x.plist")),
                       mock.patch.object(watch, "current_repo", side_effect=lambda: self.here),
                       mock.patch("sys.platform", "darwin"),
@@ -283,7 +283,21 @@ class Watching(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.here = "Me/shop"
+        self.job, self.stopping = None, 0
         agents.choose(["claude"], False)
+
+    def launchctl(self, what, *args):
+        """Like the real one, which goes on stopping a job after `bootout` returns."""
+        if what == "bootout" and self.job:
+            self.job, self.stopping = None, 3
+        elif what == "print":
+            self.stopping = max(0, self.stopping - 1)
+            return mock.Mock(returncode=0 if self.job or self.stopping else 113)
+        elif what == "bootstrap":
+            if self.job or self.stopping:
+                return mock.Mock(returncode=5, stdout=b"Bootstrap failed: 5: Input/output error")
+            self.job = args[-1]
+        return mock.Mock(returncode=0)
 
     def pull(self, number=1, head="a", draft=False, who="OWNER"):
         return {"number": number, "title": "T", "draft": draft, "author_association": who, "head": {"sha": head}}
@@ -359,7 +373,7 @@ class Watching(unittest.TestCase):
         job = watch.plist()
         self.prowl("on")
         self.here = "me/other"
-        self.prowl("on")
+        self.assertEqual(self.prowl("on")[0], 0)  # though the first one is still stopping
         with open(job, "rb") as file:
             self.assertEqual(watch.plistlib.load(file)["ProgramArguments"], ["/bin/prowl", "watch", "run"])
         self.prowl("off", "--repo", "me/SHOP")

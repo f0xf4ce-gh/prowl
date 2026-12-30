@@ -79,11 +79,21 @@ def start_job(command):
     os.makedirs(os.path.dirname(plist()), exist_ok=True)
     with open(plist(), "wb") as out:
         plistlib.dump(job, out)
-    launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")  # an older one, which would keep its old settings
+    end_job()  # an older one, which would keep its old settings
     done = launchctl("bootstrap", f"gui/{os.getuid()}", plist())
     if done.returncode:
         os.remove(plist())
         raise ReviewError(f"macOS wouldn't start the watcher: {done.stdout.decode('utf-8', 'replace').strip()}")
+
+
+def end_job():
+    """macOS lets a running review stop first, and won't start another until that's over."""
+    job = f"gui/{os.getuid()}/{LABEL}"
+    launchctl("bootout", job)
+    for _ in range(300):  # 30 seconds. macOS forces it to stop after 20
+        if launchctl("print", job).returncode:  # it's gone
+            return
+        time.sleep(0.1)
 
 
 def stop_job():
